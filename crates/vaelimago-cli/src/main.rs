@@ -797,6 +797,7 @@ fn restrict_secret_permissions(path: &Path) -> Result<()> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn restrict_secret_permissions(_path: &Path) -> Result<()> {
     Ok(())
 }

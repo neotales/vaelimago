@@ -40,12 +40,12 @@ impl QmpClient {
     /// Stub on non-Unix platforms where Unix domain sockets are unsupported;
     /// callers should use [`QmpClient::connect_tcp`].
     #[cfg(not(unix))]
-    pub async fn connect(_socket_path: &Path) -> Result<Self> {
-        Err(KvmError::QmpUnsupported(
+    pub fn connect(_socket_path: &Path) -> impl std::future::Future<Output = Result<Self>> + Send {
+        std::future::ready(Err(KvmError::QmpUnsupported(
             "Unix domain socket QMP transport is only supported on Unix hosts; use QmpClient::connect_tcp"
                 .to_owned(),
         )
-        .into())
+        .into()))
     }
 
     /// Connects to a QEMU QMP TCP endpoint (supported on Linux, macOS, and Windows)
