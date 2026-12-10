@@ -69,7 +69,7 @@ hadris-fs = { version = "3.0.0-rc.4", default-features = false, features = ["std
 hadris-storage = { version = "3.0.0-rc.4", default-features = false, features = ["std", "sync"] }
 imago = "0.2.6"
 gptman = { version = "3.1.1", default-features = false }
-fatfs = "0.3.6"
+fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 vhdx = "0.1.0"
 
 # Serialization & schema
