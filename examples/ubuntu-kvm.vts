@@ -1,7 +1,9 @@
 import {
+  bashStep,
   defineImage,
   execStep,
   guestRuntime,
+  pythonStep,
   rebootStep,
   sealConfig,
   sshConfig,
@@ -77,6 +79,11 @@ export default (ctx) => {
     ],
     steps: [
       execStep("verify-boot", ["uname", "-a"]),
+      bashStep("apt-upgrade", "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y"),
+      pythonStep(
+        "sys-audit",
+        'import platform, sys\nprint("python:", platform.python_version(), sys.platform)',
+      ),
       vjsStep("configure-mirror", [
         {
           source: "inline",
@@ -97,10 +104,11 @@ export default (ctx) => {
     ],
     seal: sealConfig({
       enabled: true,
+      purgeEphemeralSsh: true,
       truncateMachineId: true,
       removeSshHostKeys: true,
-      clearShellHistory: true,
-      cleanPackageCaches: true,
+      cloudInitClean: true,
+      trimDisk: true,
     }),
   });
 };

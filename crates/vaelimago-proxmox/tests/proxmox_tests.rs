@@ -11,7 +11,7 @@ use tokio::net::TcpListener;
 use vaelimago_core::{
     ArtifactConfig, BuildContext, BuilderConfig, CacheIndex, GuestArch, GuestOs, ImageConfig,
     ImageDriver, ProxmoxBuilderConfig, SealConfig, SecretRedactor, SecretStore, SeedConfig,
-    SshConfig,
+    SshConfig, VaultResolver,
 };
 use vaelimago_proxmox::{
     ProxmoxClient, ProxmoxDriver, ProxmoxError, QgaInterface, QgaIpAddress, build_create_vm_params,
@@ -566,6 +566,7 @@ async fn proxmox_driver_cleans_up_vm_on_build_failure() {
         config: cfg,
         secrets: SecretStore::new(),
         redactor: SecretRedactor::new(),
+        resolver: Arc::new(VaultResolver::new()),
         cache_dir: tmp.path().join("cache"),
         cache: CacheIndex::default(),
         work_dir: tmp.path().join("work"),

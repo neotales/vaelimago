@@ -77,9 +77,40 @@ declare module "vael:imago" {
     | { action: "args"; argv: string[] }
     | { action: "script"; filename: string; code: string; args?: string[] };
 
+  export type ScriptInterpreter =
+    | "sh"
+    | "bash"
+    | "pwsh"
+    | "powershell"
+    | "python"
+    | "python3"
+    | "cmd"
+    | { custom: string };
+
+  export interface ScriptStepOptions extends Omit<StepBase, "id"> {
+    interpreter: ScriptInterpreter;
+    path?: string;
+    inline?: string;
+    args?: string[];
+    cwd?: string;
+  }
+
+  export type ScriptSourceInput =
+    | string
+    | { path: string; args?: string[]; cwd?: string }
+    | { inline: string; args?: string[]; cwd?: string };
+
   export type StepSpec =
     | (StepBase & { kind: "exec"; argv: string[] })
     | (StepBase & { kind: "shell"; command: string; interpreter?: string })
+    | (StepBase & {
+        kind: "script";
+        interpreter: ScriptInterpreter;
+        path?: string;
+        inline?: string;
+        args?: string[];
+        cwd?: string;
+      })
     | (StepBase & { kind: "upload"; source: string; destination: string; mode?: number })
     | (StepBase & {
         kind: "template";
@@ -143,6 +174,53 @@ declare module "vael:imago" {
     id: string,
     command: string,
     options?: Omit<StepBase, "id"> & { interpreter?: string },
+  ): StepSpec;
+
+  /**
+   * Creates a staged script file step executed by `sh`, `bash`, `pwsh`, `powershell`, `python`, `python3`, `cmd`, or a custom interpreter.
+   * @throws {TypeError} When id or options are invalid.
+   */
+  export function scriptStep(
+    id: string,
+    options: ScriptStepOptions,
+  ): StepSpec;
+
+  /**
+   * Creates a `bash` script step from an inline script string or `{ path }` object.
+   * @throws {TypeError} When id or script input is invalid.
+   */
+  export function bashStep(
+    id: string,
+    scriptOrOptions: ScriptSourceInput,
+    options?: Omit<StepBase, "id"> & { args?: string[]; cwd?: string },
+  ): StepSpec;
+
+  /**
+   * Creates a PowerShell (`pwsh` by default, or `"powershell"` when overridden) script step.
+   * @throws {TypeError} When id or script input is invalid.
+   */
+  export function pwshStep(
+    id: string,
+    scriptOrOptions: ScriptSourceInput,
+    options?: Omit<StepBase, "id"> & {
+      interpreter?: "pwsh" | "powershell";
+      args?: string[];
+      cwd?: string;
+    },
+  ): StepSpec;
+
+  /**
+   * Creates a Python (`python` by default, or `"python3"` when overridden) script step.
+   * @throws {TypeError} When id or script input is invalid.
+   */
+  export function pythonStep(
+    id: string,
+    scriptOrOptions: ScriptSourceInput,
+    options?: Omit<StepBase, "id"> & {
+      interpreter?: "python" | "python3";
+      args?: string[];
+      cwd?: string;
+    },
   ): StepSpec;
 
   /**

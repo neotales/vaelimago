@@ -4,17 +4,25 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use flate2::read::GzDecoder;
 use neotales_oci_distribution::{Digest as OciDigest, OCI_IMAGE_INDEX, OCI_IMAGE_MANIFEST};
 use tempfile::TempDir;
 use vaelimago_container::{
-    ContainerKvmRunner, DetectedRuntime, OciLayoutBuilder, build_container_qemu_args,
-    build_kvm_container_argv, build_qemu_img_container_argv, detect_runtime, package_oci_layout,
-    verify_oci_layout,
+    ContainerError, ContainerKvmRunner, ContainerOps, DetectedRuntime, OciLayoutBuilder,
+    build_container_qemu_args, build_container_script_argv, build_container_shell_argv,
+    build_kvm_container_argv, build_qemu_img_container_argv, detect_runtime,
+    execute_container_steps_with, package_oci_layout, verify_oci_layout,
 };
-use vaelimago_core::{ContainerExecConfig, ContainerRuntimeKind, GuestArch};
+use vaelimago_core::{
+    ArtifactConfig, BuildContext, BuilderConfig, CacheIndex, ContainerBuilderConfig,
+    ContainerBuilderMode, ContainerExecConfig, ContainerOutputFormat, ContainerRuntimeKind,
+    GuestArch, GuestOs, GuestRuntimeSpec, GuestScriptEntry, GuestToolKind, ImageConfig,
+    ScriptInterpreter, SealConfig, SecretRedactor, SecretStore, SeedConfig, SshConfig, StepKind,
+    StepSpec, VaelhearthAction, VaultResolver,
+};
 
 #[test]
 fn build_kvm_container_argv_includes_mounts_port_privileged_and_kvm() {
@@ -219,7 +227,7 @@ fn detects_container_runtime_and_runs_smoke_check_if_daemon_reachable() {
                 DetectedRuntime::Docker | DetectedRuntime::Podman
             ));
             let out = neotales_exec::Command::new(rt.binary())
-                .arg("version")
+                .arg("--version")
                 .output()
                 .unwrap();
             assert!(out.status.success());
@@ -237,4 +245,327 @@ fn detects_container_runtime_and_runs_smoke_check_if_daemon_reachable() {
             assert_eq!(err.code(), "VIMG_CONTAINER_MISSING");
         }
     }
+}
+
+#[test]
+fn container_shell_and_script_argv_support_all_interpreters() {
+    assert_eq!(
+        build_container_shell_argv("echo hi", None),
+        vec!["/bin/sh", "-euc", "echo hi"]
+    );
+    assert_eq!(
+        build_container_shell_argv("echo hi", Some("bash")),
+        vec!["bash", "-euo", "pipefail", "-c", "echo hi"]
+    );
+    assert_eq!(
+        build_container_shell_argv("Write-Host ok", Some("pwsh")),
+        vec![
+            "pwsh",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Write-Host ok"
+        ]
+    );
+    assert_eq!(
+        build_container_shell_argv("print(1)", Some("python3")),
+        vec!["python3", "-c", "print(1)"]
+    );
+    let py_shell = build_container_shell_argv("print(1)", Some("python"));
+    assert_eq!(py_shell[0], "/bin/sh");
+    assert!(py_shell[3].contains("command -v python3"));
+    assert_eq!(py_shell[5], "print(1)");
+
+    let args = vec!["--verbose".to_owned()];
+    assert_eq!(
+        build_container_script_argv(
+            &ScriptInterpreter::Bash,
+            "/tmp/.vimg-scripts/prep.sh",
+            &args,
+            None
+        ),
+        vec![
+            "bash",
+            "-euo",
+            "pipefail",
+            "/tmp/.vimg-scripts/prep.sh",
+            "--verbose"
+        ]
+    );
+    assert_eq!(
+        build_container_script_argv(
+            &ScriptInterpreter::Sh,
+            "/tmp/.vimg-scripts/prep.sh",
+            &args,
+            None
+        ),
+        vec!["/bin/sh", "-eu", "/tmp/.vimg-scripts/prep.sh", "--verbose"]
+    );
+    assert_eq!(
+        build_container_script_argv(
+            &ScriptInterpreter::Pwsh,
+            "/tmp/.vimg-scripts/prep.ps1",
+            &args,
+            None
+        ),
+        vec![
+            "pwsh",
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            "/tmp/.vimg-scripts/prep.ps1",
+            "--verbose"
+        ]
+    );
+    assert_eq!(
+        build_container_script_argv(
+            &ScriptInterpreter::Python3,
+            "/tmp/.vimg-scripts/prep.py",
+            &args,
+            None
+        ),
+        vec!["python3", "/tmp/.vimg-scripts/prep.py", "--verbose"]
+    );
+    let py_script = build_container_script_argv(
+        &ScriptInterpreter::Python,
+        "/tmp/.vimg-scripts/prep.py",
+        &args,
+        Some("/app"),
+    );
+    assert_eq!(py_script[0], "/bin/sh");
+    assert!(py_script[3].contains("command -v python3"));
+    assert!(py_script[3].contains("/app"));
+
+    assert_eq!(
+        build_container_script_argv(
+            &ScriptInterpreter::Custom("ruby".to_owned()),
+            "/tmp/.vimg-scripts/prep.rb",
+            &args,
+            None
+        ),
+        vec!["ruby", "/tmp/.vimg-scripts/prep.rb", "--verbose"]
+    );
+}
+
+type ExecCall = (Vec<String>, Vec<(String, String)>);
+
+#[derive(Default)]
+struct MockContainerOps {
+    exec_calls: Mutex<Vec<ExecCall>>,
+    copy_calls: Mutex<Vec<(PathBuf, String)>>,
+    fail_on_exec_contains: Option<String>,
+}
+
+impl ContainerOps for MockContainerOps {
+    fn exec_in_container(
+        &self,
+        _container: &str,
+        argv: &[String],
+        env: &[(String, String)],
+    ) -> vaelimago_container::Result<Vec<u8>> {
+        self.exec_calls
+            .lock()
+            .unwrap()
+            .push((argv.to_vec(), env.to_vec()));
+        if let Some(needle) = &self.fail_on_exec_contains
+            && argv.iter().any(|a| a.contains(needle))
+        {
+            return Err(ContainerError::CommandFailed {
+                binary: "docker",
+                exit_code: Some(1),
+                output: format!("mock failed on `{needle}`"),
+            });
+        }
+        Ok(Vec::new())
+    }
+
+    fn copy_into(
+        &self,
+        local: &Path,
+        _container: &str,
+        remote_path: &str,
+    ) -> vaelimago_container::Result<()> {
+        self.copy_calls
+            .lock()
+            .unwrap()
+            .push((local.to_path_buf(), remote_path.to_owned()));
+        Ok(())
+    }
+}
+
+#[test]
+fn container_disk_builder_executes_vjs_vaelhearth_and_fails_closed_on_missing_tool_or_seal_err() {
+    let dir = TempDir::new().unwrap();
+    let vjs_bin = dir.path().join("vjs-lite");
+    let vh_bin = dir.path().join("vh");
+    std::fs::write(&vjs_bin, b"VJS_BIN").unwrap();
+    std::fs::write(&vh_bin, b"VH_BIN").unwrap();
+
+    let resolver = Arc::new(VaultResolver::new());
+
+    let mut base_cfg = ImageConfig {
+        schema_version: "v1".to_owned(),
+        name: "ct-test".to_owned(),
+        version: "0.1.0".to_owned(),
+        description: None,
+        os: GuestOs::Linux,
+        arch: GuestArch::X86_64,
+        labels: BTreeMap::new(),
+        variables: BTreeMap::new(),
+        builder: BuilderConfig::Container(ContainerBuilderConfig {
+            runtime: ContainerRuntimeKind::Auto,
+            base_image: "alpine:3.21".to_owned(),
+            builder_image: "ghcr.io/neotales/vaelimago-builder:latest".to_owned(),
+            mode: ContainerBuilderMode::Oci,
+            privileged: false,
+            mount_kvm: false,
+            output_format: ContainerOutputFormat::OciTar,
+            disk_size_gb: 20,
+            kvm: None,
+            mounts: Vec::new(),
+        }),
+        ssh: SshConfig::default(),
+        seed: SeedConfig::default(),
+        guest_runtimes: vec![
+            GuestRuntimeSpec {
+                tool: GuestToolKind::VjsLite,
+                binary_path: Some(vjs_bin.clone()),
+                ..GuestRuntimeSpec::default()
+            },
+            GuestRuntimeSpec {
+                tool: GuestToolKind::Vaelhearth,
+                binary_path: Some(vh_bin.clone()),
+                ..GuestRuntimeSpec::default()
+            },
+        ],
+        steps: vec![
+            StepSpec {
+                id: "run-vjs".to_owned(),
+                description: None,
+                cache: vaelimago_core::CachePolicy::Auto,
+                ttl_hours: None,
+                env: BTreeMap::from([("PLAIN_ENV".to_owned(), "ok".to_owned())]),
+                secret_env: BTreeMap::new(),
+                kind: StepKind::Vjs {
+                    engine: Some(GuestToolKind::VjsLite),
+                    scripts: vec![GuestScriptEntry::Inline {
+                        filename: "setup.ts".to_owned(),
+                        code: "console.log('hi')".to_owned(),
+                        args: vec!["--flag".to_owned()],
+                    }],
+                    cwd: Some("/work".to_owned()),
+                },
+            },
+            StepSpec {
+                id: "run-vh".to_owned(),
+                description: None,
+                cache: vaelimago_core::CachePolicy::Auto,
+                ttl_hours: None,
+                env: BTreeMap::new(),
+                secret_env: BTreeMap::new(),
+                kind: StepKind::Vaelhearth {
+                    actions: vec![VaelhearthAction::Script {
+                        filename: "harden.ts".to_owned(),
+                        code: "console.log('vh')".to_owned(),
+                        args: vec!["--strict".to_owned()],
+                    }],
+                    cwd: None,
+                },
+            },
+        ],
+        seal: SealConfig::default(),
+        artifacts: ArtifactConfig::default(),
+    };
+
+    let ops = MockContainerOps::default();
+    let mut ctx = BuildContext {
+        config: base_cfg.clone(),
+        secrets: SecretStore::new(),
+        redactor: SecretRedactor::new(),
+        resolver: Arc::clone(&resolver),
+        cache_dir: dir.path().join("cache"),
+        cache: CacheIndex::default(),
+        work_dir: dir.path().join("work"),
+        output_dir: dir.path().join("out"),
+        no_cache: true,
+        from_step: None,
+        unsafe_no_seal: false,
+    };
+
+    let sealed = execute_container_steps_with(&ops, "ct-mock", &mut ctx).unwrap();
+    assert!(sealed);
+
+    let copies = ops.copy_calls.lock().unwrap();
+    assert!(
+        copies
+            .iter()
+            .any(|(src, dst)| src == &vjs_bin && dst == "/tmp/.vimg-rt/vjs-lite")
+    );
+    assert!(
+        copies
+            .iter()
+            .any(|(src, dst)| src == &vh_bin && dst == "/tmp/.vimg-rt/vh")
+    );
+    assert!(copies.iter().any(|(_, dst)| dst.ends_with("_setup.ts")));
+    assert!(copies.iter().any(|(_, dst)| dst.ends_with("_harden.ts")));
+
+    let execs = ops.exec_calls.lock().unwrap();
+    assert!(
+        execs
+            .iter()
+            .any(|(argv, _)| argv == &["chmod", "0755", "/tmp/.vimg-rt/vjs-lite"])
+    );
+    assert!(
+        execs
+            .iter()
+            .any(|(argv, _)| argv == &["chmod", "0755", "/tmp/.vimg-rt/vh"])
+    );
+    assert!(execs.iter().any(|(argv, env)| {
+        argv.iter()
+            .any(|a| a.contains("'/tmp/.vimg-rt/vjs-lite' 'run'"))
+            && env.iter().any(|(k, v)| k == "PLAIN_ENV" && v == "ok")
+    }));
+    assert!(
+        execs
+            .iter()
+            .any(|(argv, _)| argv.iter().any(|a| a.contains("'/tmp/.vimg-rt/vh' 'run'")))
+    );
+
+    // Missing tool binary must fail clearly (not silently no-op)
+    base_cfg.guest_runtimes[0].binary_path = Some(dir.path().join("missing-vjs"));
+    let mut missing_ctx = BuildContext {
+        config: base_cfg.clone(),
+        secrets: SecretStore::new(),
+        redactor: SecretRedactor::new(),
+        resolver: Arc::clone(&resolver),
+        cache_dir: dir.path().join("cache2"),
+        cache: CacheIndex::default(),
+        work_dir: dir.path().join("work2"),
+        output_dir: dir.path().join("out2"),
+        no_cache: true,
+        from_step: None,
+        unsafe_no_seal: false,
+    };
+    assert!(execute_container_steps_with(&ops, "ct-mock", &mut missing_ctx).is_err());
+
+    // Seal failure must return error (not silently set sealed=true)
+    base_cfg.guest_runtimes[0].binary_path = Some(vjs_bin);
+    let fail_ops = MockContainerOps {
+        fail_on_exec_contains: Some("99-vimg-ephemeral.conf".to_owned()),
+        ..MockContainerOps::default()
+    };
+    let mut fail_ctx = BuildContext {
+        config: base_cfg,
+        secrets: SecretStore::new(),
+        redactor: SecretRedactor::new(),
+        resolver,
+        cache_dir: dir.path().join("cache3"),
+        cache: CacheIndex::default(),
+        work_dir: dir.path().join("work3"),
+        output_dir: dir.path().join("out3"),
+        no_cache: true,
+        from_step: None,
+        unsafe_no_seal: false,
+    };
+    assert!(execute_container_steps_with(&fail_ops, "ct-mock", &mut fail_ctx).is_err());
 }

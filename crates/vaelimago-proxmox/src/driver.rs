@@ -8,8 +8,8 @@ use serde_json::json;
 use tracing::{info, warn};
 use vaelimago_core::{
     BuildContext, BuildResult, BuilderConfig, BuiltArtifact, CacheEntry, CachePolicy, CoreError,
-    GuestOs, ImageConfig, ImageDriver, ProxmoxBuilderConfig, Result, VaultResolver,
-    builder_profile_digest, compute_step_cache_key, now_unix_secs,
+    GuestOs, ImageConfig, ImageDriver, ProxmoxBuilderConfig, Result,
+    builder_profile_digest_redacted, compute_step_cache_key_redacted, now_unix_secs,
 };
 use vaelimago_iso::write_seed_iso_for_build;
 use vaelimago_ssh::{
@@ -67,11 +67,15 @@ impl ImageDriver for ProxmoxDriver {
         std::fs::create_dir_all(&ctx.work_dir)?;
         std::fs::create_dir_all(&ctx.output_dir)?;
 
-        let resolver = VaultResolver::new();
-        let endpoint = resolver.resolve_value(&pve.endpoint, &mut ctx.secrets, &ctx.redactor)?;
-        let token_id = resolver.resolve_value(&pve.token_id, &mut ctx.secrets, &ctx.redactor)?;
+        let endpoint =
+            ctx.resolver
+                .resolve_value(&pve.endpoint, &mut ctx.secrets, &ctx.redactor)?;
+        let token_id =
+            ctx.resolver
+                .resolve_value(&pve.token_id, &mut ctx.secrets, &ctx.redactor)?;
         let token_secret =
-            resolver.resolve_value(&pve.token_secret, &mut ctx.secrets, &ctx.redactor)?;
+            ctx.resolver
+                .resolve_value(&pve.token_secret, &mut ctx.secrets, &ctx.redactor)?;
         ctx.redactor.register(token_secret.as_str());
 
         let client = ProxmoxClient::new(
@@ -181,6 +185,7 @@ async fn run_pve_provisioning(
         port: ssh_cfg.port,
         username: ssh_cfg.username.clone(),
         host_principal: guest_ip,
+        os: ctx.config.os,
         identity,
         config: ssh_cfg,
     };
@@ -190,7 +195,7 @@ async fn run_pve_provisioning(
         .await
         .map_err(|e| ProxmoxError::Ssh(e.to_string()))?;
 
-    let profile_digest = builder_profile_digest(&ctx.config)?;
+    let profile_digest = builder_profile_digest_redacted(&ctx.config, &ctx.redactor)?;
     let mut parent_key = format!(
         "base:{}:{}:{}",
         ctx.config.name,
@@ -206,13 +211,20 @@ async fn run_pve_provisioning(
             step,
             &mut ctx.secrets,
             &ctx.redactor,
+            &ctx.resolver,
             &mut runtime_mgr,
             ctx.unsafe_no_seal,
         )
         .await
         .map_err(|e| ProxmoxError::StepFailed(ctx.redactor.redact(&e.to_string())))?;
 
-        let step_key = compute_step_cache_key(&parent_key, step, &ctx.config, &profile_digest)?;
+        let step_key = compute_step_cache_key_redacted(
+            &parent_key,
+            step,
+            &ctx.config,
+            &profile_digest,
+            &ctx.redactor,
+        )?;
         if step.cache != CachePolicy::Never {
             let snap_name = format!("vimg-step-{idx}");
             let snap_desc = format!("vaelimago step {} ({})", step.id, ctx.config.version);

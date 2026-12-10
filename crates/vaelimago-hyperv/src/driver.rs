@@ -9,8 +9,8 @@ use serde_json::json;
 use tracing::{info, warn};
 use vaelimago_core::{
     BuildContext, BuildResult, BuilderConfig, BuiltArtifact, CacheEntry, CachePolicy, CoreError,
-    GuestOs, ImageConfig, ImageDriver, Result, builder_profile_digest, compute_step_cache_key,
-    now_unix_secs,
+    GuestOs, ImageConfig, ImageDriver, Result, builder_profile_digest_redacted,
+    compute_step_cache_key_redacted, now_unix_secs,
 };
 use vaelimago_iso::write_seed_iso_for_build;
 use vaelimago_ssh::{
@@ -172,6 +172,7 @@ impl<R: PowerShellRunner> HypervDriver<R> {
             port: ssh_cfg.port,
             username: ssh_cfg.username.clone(),
             host_principal: guest_ip,
+            os: ctx.config.os,
             identity,
             config: ssh_cfg,
         };
@@ -180,7 +181,7 @@ impl<R: PowerShellRunner> HypervDriver<R> {
             .await
             .map_err(|e| HypervError::Ssh(e.to_string()))?;
 
-        let profile_digest = builder_profile_digest(&ctx.config)?;
+        let profile_digest = builder_profile_digest_redacted(&ctx.config, &ctx.redactor)?;
         let mut parent_key = format!(
             "base:{}:{}:{}",
             ctx.config.name,
@@ -196,13 +197,20 @@ impl<R: PowerShellRunner> HypervDriver<R> {
                 step,
                 &mut ctx.secrets,
                 &ctx.redactor,
+                &ctx.resolver,
                 &mut runtime_mgr,
                 ctx.unsafe_no_seal,
             )
             .await
             .map_err(|e| HypervError::StepFailed(ctx.redactor.redact(&e.to_string())))?;
 
-            let step_key = compute_step_cache_key(&parent_key, step, &ctx.config, &profile_digest)?;
+            let step_key = compute_step_cache_key_redacted(
+                &parent_key,
+                step,
+                &ctx.config,
+                &profile_digest,
+                &ctx.redactor,
+            )?;
             if step.cache != CachePolicy::Never {
                 let snap_name = format!("vimg-step-{idx}");
                 let snap_script = script_checkpoint_vm(vm_name, &snap_name);

@@ -11,7 +11,10 @@ pub mod kvm_runner;
 pub mod oci;
 pub mod runtime;
 
-pub use disk::{ContainerDiskBuilder, is_vm_disk_output, run_container_rootfs_build};
+pub use disk::{
+    ContainerDiskBuilder, ContainerOps, build_container_script_argv, build_container_shell_argv,
+    execute_container_steps_with, is_vm_disk_output, run_container_rootfs_build,
+};
 pub use driver::ContainerDriver;
 pub use error::{ContainerError, Result};
 pub use kvm_runner::{

@@ -13,8 +13,9 @@ use vaelimago_core::{
     WindowsDiskLayout, WindowsSeedConfig,
 };
 use vaelimago_iso::{
-    NOCLOUD_VOLUME_LABEL, SeedFileKind, WINDOWS_SEED_VOLUME_LABEL, build_iso_bytes, inspect_image,
-    render_seed_to_dir, validate_seed_file, write_seed_iso_for_build,
+    NOCLOUD_VOLUME_LABEL, SeedFileKind, WINDOWS_SEED_VOLUME_LABEL, build_iso_bytes,
+    collect_seed_files_for_build, inspect_image, render_seed_to_dir, validate_seed_file,
+    write_seed_iso_for_build,
 };
 use vaelimago_ssh::EphemeralBuildIdentity;
 
@@ -102,6 +103,34 @@ async fn windows_seed_iso_contains_autounattend_bootstrap_and_sysprep() {
     assert!(ps1.contains("OpenSSH-Win64.msi"));
     assert!(ps1.contains("icacls.exe"));
     assert!(ps1.contains("TrustedUserCAKeys"));
+    assert!(
+        !ps1.contains("Add-Content"),
+        "bootstrap.ps1 must prepend sshd_config directives, not Add-Content at EOF"
+    );
+    assert!(ps1.contains("Get-Content"));
+    assert!(ps1.contains("Set-Content"));
+    assert!(ps1.contains("$extraCfg + \"`n\""));
+}
+
+#[test]
+fn windows_extra_files_rejects_backslash_traversal_and_empty_keys() {
+    let dir = TempDir::new().unwrap();
+    let payload = dir.path().join("payload.ps1");
+    std::fs::write(&payload, b"Write-Host 'ok'\n").unwrap();
+    let id = EphemeralBuildIdentity::generate("extra-check", "vimg", &[], &[], 3600).unwrap();
+
+    for bad_key in [r"sub\file.ps1", "../escape.ps1", "", "/"] {
+        let mut cfg = sample_linux_config();
+        cfg.os = GuestOs::Windows;
+        cfg.seed.windows = Some(WindowsSeedConfig {
+            extra_files: BTreeMap::from([(bad_key.to_owned(), payload.clone())]),
+            ..WindowsSeedConfig::default()
+        });
+        assert!(
+            collect_seed_files_for_build(&cfg, &id, "extra-check").is_err(),
+            "expected extra_files key `{bad_key}` to be rejected"
+        );
+    }
 }
 
 #[test]

@@ -27,7 +27,7 @@ pub struct EvalOptions {
     /// Target arch label passed to `ctx.arch`.
     pub host_arch: Option<String>,
     /// Optional pre-configured [`VaultResolver`] (for KeePass/age/custom vaults).
-    pub vault_resolver: Option<VaultResolver>,
+    pub vault_resolver: Option<Arc<VaultResolver>>,
     /// Offline mode (disables remote network fetches).
     pub offline: bool,
     /// Enforce frozen `vael.lock` resolution when remote imports are used.
@@ -68,8 +68,10 @@ fn evaluate_on_clean_thread(
     options: EvalOptions,
 ) -> Result<EvaluatedRecipe> {
     let redactor = SecretRedactor::new();
-    let resolver = options.vault_resolver.unwrap_or_default();
-    let secret_state = EvalSecretState::new(resolver, redactor.clone());
+    let resolver = options
+        .vault_resolver
+        .unwrap_or_else(|| Arc::new(VaultResolver::new()));
+    let secret_state = EvalSecretState::with_resolver(resolver, redactor.clone());
     let captured_export: Arc<Mutex<Option<HostValue>>> = Arc::new(Mutex::new(None));
 
     let host_modules = build_imago_host_modules(secret_state.clone(), Arc::clone(&captured_export));
@@ -88,13 +90,13 @@ fn evaluate_on_clean_thread(
         JsConfigError::HostModule(format!("failed initializing VaelJS runtime: {e}"))
     })?;
 
-    // Construct an absolute file:// URL for importing the target recipe cleanly.
-    let path_str = recipe_path.to_string_lossy().replace('\\', "/");
-    let file_url = if path_str.starts_with('/') {
-        format!("file://{path_str}")
-    } else {
-        format!("file:///{path_str}")
-    };
+    // Import the recipe relative to `wrapper_name` (both sit in `recipe_dir`),
+    // avoiding `file://\\?\C:\...` canonical path issues on Windows.
+    let file_name = recipe_path
+        .file_name()
+        .ok_or_else(|| JsConfigError::Eval("recipe path has no file name".to_owned()))?
+        .to_string_lossy();
+    let relative_import = format!("./{file_name}");
 
     let ctx_vars_json =
         serde_json::to_string(&options.vars).map_err(|e| JsConfigError::Eval(e.to_string()))?;
@@ -119,8 +121,8 @@ const exported = recipe.default;
 const resolved = typeof exported === "function" ? await exported(ctx) : exported;
 __capture(resolved);
 "#,
-        url_json =
-            serde_json::to_string(&file_url).map_err(|e| JsConfigError::Eval(e.to_string()))?,
+        url_json = serde_json::to_string(&relative_import)
+            .map_err(|e| JsConfigError::Eval(e.to_string()))?,
         os_json =
             serde_json::to_string(&host_os).map_err(|e| JsConfigError::Eval(e.to_string()))?,
         arch_json =

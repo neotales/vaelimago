@@ -13,25 +13,26 @@ pub mod validate;
 
 pub use artifacts::{
     ArtifactEntry, BuildManifest, CHECKSUMS_FILENAME, DetachedSignature, MANIFEST_FILENAME,
-    MANIFEST_SIG_FILENAME, SBOM_FILENAME, emit_artifact_bundle, generate_signing_keypair,
-    hash_file, parse_signing_key, verify_manifest_bundle,
+    MANIFEST_SIG_FILENAME, SBOM_FILENAME, emit_artifact_bundle, emit_artifact_bundle_redacted,
+    generate_signing_keypair, hash_file, parse_signing_key, verify_manifest_bundle,
 };
 pub use cache::{
-    CacheEntry, CacheIndex, builder_profile_digest, compute_step_cache_key, now_unix_secs,
+    CacheEntry, CacheIndex, builder_profile_digest, builder_profile_digest_redacted,
+    compute_step_cache_key, compute_step_cache_key_redacted, now_unix_secs,
 };
 pub use config::{
     ArtifactConfig, BuilderConfig, CachePolicy, CloudStubConfig, ContainerBuilderConfig,
     ContainerBuilderMode, ContainerExecConfig, ContainerOutputFormat, ContainerRuntimeKind,
     DiskFormat, ExecutionMode, FirmwareKind, GuestArch, GuestOs, GuestRuntimeSpec,
     GuestScriptEntry, GuestToolKind, HypervBuilderConfig, ImageConfig, KvmAccel, KvmBuilderConfig,
-    LinuxSeedConfig, ProxmoxBuilderConfig, SCHEMA_VERSION_V1, SealConfig, SeedConfig,
-    SeedUserConfig, SeedWriteFile, SshAuthMode, SshConfig, StepKind, StepSpec, VaelhearthAction,
-    VirtualboxBuilderConfig, VirtualboxExportFormat, WindowsDiskLayout, WindowsOpensshMode,
-    WindowsSeedConfig,
+    LinuxSeedConfig, ProxmoxBuilderConfig, SCHEMA_VERSION_V1, ScriptInterpreter, SealConfig,
+    SeedConfig, SeedUserConfig, SeedWriteFile, SshAuthMode, SshConfig, StepKind, StepSpec,
+    VaelhearthAction, VirtualboxBuilderConfig, VirtualboxExportFormat, WindowsDiskLayout,
+    WindowsOpensshMode, WindowsSeedConfig,
 };
 pub use driver::{
     BuildContext, BuildResult, BuiltArtifact, ImageDriver, PackageRecord, PlanCacheStatus,
-    PlannedStep, compute_plan,
+    PlannedStep, compute_plan, compute_plan_redacted,
 };
 pub use error::{CoreError, Result};
 pub use format::{ConfigFormat, generate_json_schema, parse_config, render_config};

@@ -12,7 +12,7 @@ use vaelimago_container::{ContainerKvmRunner, detect_runtime};
 use vaelimago_core::{
     BuildContext, BuildResult, BuilderConfig, BuiltArtifact, CacheEntry, CachePolicy, CoreError,
     DiskFormat, ExecutionMode, ImageConfig, ImageDriver, KvmAccel, KvmBuilderConfig, Result,
-    builder_profile_digest, compute_step_cache_key, now_unix_secs,
+    builder_profile_digest_redacted, compute_step_cache_key_redacted, now_unix_secs,
 };
 use vaelimago_iso::write_seed_iso_for_build;
 use vaelimago_ssh::{
@@ -136,7 +136,7 @@ impl ImageDriver for KvmDriver {
         }
 
         let ovmf_vars_copy = prepare_ovmf_vars(&kvm, &ctx.work_dir)?;
-        let profile_digest = builder_profile_digest(&ctx.config)?;
+        let profile_digest = builder_profile_digest_redacted(&ctx.config, &ctx.redactor)?;
         let mut parent_key = format!(
             "base:{}:{}:{}",
             ctx.config.name,
@@ -155,7 +155,13 @@ impl ImageDriver for KvmDriver {
             {
                 upstream_dirty = true;
             }
-            let key = compute_step_cache_key(&parent_key, step, &ctx.config, &profile_digest)?;
+            let key = compute_step_cache_key_redacted(
+                &parent_key,
+                step,
+                &ctx.config,
+                &profile_digest,
+                &ctx.redactor,
+            )?;
             if !upstream_dirty
                 && let Some(entry) = ctx.cache.lookup(&key, step.cache, step.ttl_hours, now)
             {
@@ -210,6 +216,7 @@ impl ImageDriver for KvmDriver {
                 port: ssh_host_port,
                 username: ctx.config.ssh.username.clone(),
                 host_principal: "127.0.0.1".to_owned(),
+                os: ctx.config.os,
                 identity,
                 config: ctx.config.ssh.clone(),
             };
@@ -232,6 +239,7 @@ impl ImageDriver for KvmDriver {
                     step,
                     &mut ctx.secrets,
                     &ctx.redactor,
+                    &ctx.resolver,
                     &mut runtime_mgr,
                     ctx.unsafe_no_seal,
                 )
@@ -533,6 +541,20 @@ fn prepare_ovmf_vars(kvm: &KvmBuilderConfig, work_dir: &Path) -> Result<Option<P
     if let Some(ovmf) = discover_ovmf(kvm) {
         let copy_path = work_dir.join("OVMF_VARS.fd");
         std::fs::copy(&ovmf.vars, &copy_path)?;
+        let mut perms = std::fs::metadata(&copy_path)?.permissions();
+        if perms.readonly() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                perms.set_mode(perms.mode() | 0o600);
+            }
+            #[cfg(not(unix))]
+            {
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+            }
+            std::fs::set_permissions(&copy_path, perms)?;
+        }
         return Ok(Some(copy_path));
     }
     Ok(None)

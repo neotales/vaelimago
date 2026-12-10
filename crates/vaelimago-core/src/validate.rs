@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use crate::config::{
     BuilderConfig, ContainerBuilderMode, GuestOs, GuestScriptEntry, GuestToolKind, ImageConfig,
-    SCHEMA_VERSION_V1, StepKind, VaelhearthAction,
+    SCHEMA_VERSION_V1, ScriptInterpreter, StepKind, VaelhearthAction,
 };
 use crate::error::{CoreError, Result};
 use crate::secrets::validate_vault_uri;
@@ -204,10 +204,18 @@ fn validate_steps(config: &ImageConfig) -> Result<()> {
                 step.id
             )));
         }
-        for (env_key, uri) in &step.secret_env {
-            if env_key.trim().is_empty() {
+        for env_key in step.env.keys() {
+            if !is_valid_env_key(env_key) {
                 return Err(CoreError::Validation(format!(
-                    "step `{}` has empty secretEnv key",
+                    "step `{}` has invalid env key `{env_key}`; expected ^[A-Za-z_][A-Za-z0-9_]*$",
+                    step.id
+                )));
+            }
+        }
+        for (env_key, uri) in &step.secret_env {
+            if !is_valid_env_key(env_key) {
+                return Err(CoreError::Validation(format!(
+                    "step `{}` has invalid secretEnv key `{env_key}`; expected ^[A-Za-z_][A-Za-z0-9_]*$",
                     step.id
                 )));
             }
@@ -225,6 +233,48 @@ fn validate_steps(config: &ImageConfig) -> Result<()> {
                     "step `{}` shell `command` must not be empty",
                     step.id
                 )));
+            }
+            StepKind::Script {
+                interpreter,
+                path,
+                inline,
+                ..
+            } => {
+                if let ScriptInterpreter::Custom(bin) = interpreter
+                    && bin.trim().is_empty()
+                {
+                    return Err(CoreError::Validation(format!(
+                        "step `{}` script custom interpreter must not be empty",
+                        step.id
+                    )));
+                }
+                match (path, inline) {
+                    (Some(_), Some(_)) => {
+                        return Err(CoreError::Validation(format!(
+                            "step `{}` script cannot specify both `path` and `inline`",
+                            step.id
+                        )));
+                    }
+                    (None, None) => {
+                        return Err(CoreError::Validation(format!(
+                            "step `{}` script must specify either `path` or `inline`",
+                            step.id
+                        )));
+                    }
+                    (Some(p), None) if p.as_os_str().is_empty() => {
+                        return Err(CoreError::Validation(format!(
+                            "step `{}` script `path` must not be empty",
+                            step.id
+                        )));
+                    }
+                    (None, Some(code)) if code.trim().is_empty() => {
+                        return Err(CoreError::Validation(format!(
+                            "step `{}` script `inline` must not be empty",
+                            step.id
+                        )));
+                    }
+                    _ => {}
+                }
             }
             StepKind::Upload { destination, .. } | StepKind::Template { destination, .. }
                 if destination.trim().is_empty() =>
@@ -316,4 +366,13 @@ fn validate_steps(config: &ImageConfig) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn is_valid_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }

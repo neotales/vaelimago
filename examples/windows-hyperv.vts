@@ -1,6 +1,7 @@
 import {
   defineImage,
   guestRuntime,
+  pwshStep,
   rebootStep,
   sealConfig,
   shellStep,
@@ -60,6 +61,7 @@ export default defineImage({
   ],
   steps: [
     shellStep("verify-sshd", "Get-Service sshd | Select-Object Status, StartType"),
+    pwshStep("configure-defender", "Set-MpPreference -DisableRealtimeMonitoring $false"),
     vjsStep("windows-baseline", [
       {
         source: "inline",
@@ -74,9 +76,10 @@ export default defineImage({
   ],
   seal: sealConfig({
     enabled: true,
-    runWindowsSysprep: true,
-    removeTemporaryAdmin: true,
-    clearEventLogs: true,
+    purgeEphemeralSsh: true,
     removeSshHostKeys: true,
+    windowsSysprep: true,
+    purgeWindowsPanther: true,
+    trimDisk: true,
   }),
 });

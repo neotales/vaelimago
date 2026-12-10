@@ -9,7 +9,8 @@ use neotales_vaults::core::{
 };
 use tempfile::TempDir;
 use vaelimago_core::{
-    BuilderConfig, ConfigFormat, GuestOs, VaultResolver, parse_config, render_config,
+    BuilderConfig, ConfigFormat, GuestOs, ScriptInterpreter, StepKind, VaultResolver, parse_config,
+    render_config,
 };
 use vaelimago_js::{EvalOptions, evaluate_recipe};
 
@@ -190,7 +191,7 @@ export default async function buildConfig(ctx: { vars: Record<string, string> })
 
     let opts = EvalOptions {
         vars: BTreeMap::from([("node".to_owned(), "pve-02".to_owned())]),
-        vault_resolver: Some(resolver),
+        vault_resolver: Some(Arc::new(resolver)),
         ..EvalOptions::default()
     };
 
@@ -269,4 +270,151 @@ export default defineImage({
     assert!(win_seed.install_qemu_guest_agent);
     assert_eq!(evaluated.config.guest_runtimes.len(), 2);
     assert_eq!(evaluated.config.steps.len(), 2);
+}
+
+#[test]
+fn evaluates_vts_recipe_mixing_bash_pwsh_python_script_vjs_and_vaelhearth() {
+    let dir = TempDir::new().unwrap();
+    let recipe_vts = dir.path().join("mixed.vts");
+    std::fs::write(
+        &recipe_vts,
+        r#"
+import {
+  defineImage,
+  bashStep,
+  pwshStep,
+  pythonStep,
+  scriptStep,
+  vjsStep,
+  vaelhearthStep,
+  guestRuntime,
+} from "vael:imago";
+import { kvmCloudImage } from "vael:imago/kvm";
+
+export default defineImage({
+  name: "mixed-script-golden",
+  os: "linux",
+  builder: kvmCloudImage({ cloudImage: "ubuntu-24.04.qcow2" }),
+  guestRuntimes: [
+    guestRuntime({ tool: "vjs-lite" }),
+    guestRuntime({ tool: "vaelhearth" }),
+  ],
+  steps: [
+    bashStep("bash-inline", "echo 'hello from bash'", { args: ["--fast"], cwd: "/tmp" }),
+    bashStep("bash-file", { path: "scripts/provision.sh" }),
+    pwshStep("pwsh-inline", "Write-Host 'hello from pwsh'"),
+    pwshStep("ps-override", { path: "scripts/win.ps1" }, { interpreter: "powershell" }),
+    pythonStep("py-inline", "print('hello from python')", { cwd: "/opt" }),
+    scriptStep("ruby-custom", { interpreter: { custom: "ruby" }, inline: "puts 'hi'" }),
+    vjsStep("vjs-inline", [{ source: "inline", filename: "check.ts", code: "console.log('ok')" }]),
+    vaelhearthStep("vh-check", [{ action: "args", argv: ["sys", "info"] }]),
+  ],
+});
+"#,
+    )
+    .unwrap();
+
+    let evaluated =
+        evaluate_recipe(&recipe_vts, EvalOptions::default()).expect("evaluate mixed .vts");
+    assert_eq!(evaluated.config.steps.len(), 8);
+
+    assert_eq!(
+        evaluated.config.steps[0].kind,
+        StepKind::Script {
+            interpreter: ScriptInterpreter::Bash,
+            path: None,
+            inline: Some("echo 'hello from bash'".to_owned()),
+            args: vec!["--fast".to_owned()],
+            cwd: Some("/tmp".to_owned()),
+        }
+    );
+    assert_eq!(
+        evaluated.config.steps[1].kind,
+        StepKind::Script {
+            interpreter: ScriptInterpreter::Bash,
+            path: Some("scripts/provision.sh".into()),
+            inline: None,
+            args: Vec::new(),
+            cwd: None,
+        }
+    );
+    assert_eq!(
+        evaluated.config.steps[2].kind,
+        StepKind::Script {
+            interpreter: ScriptInterpreter::Pwsh,
+            path: None,
+            inline: Some("Write-Host 'hello from pwsh'".to_owned()),
+            args: Vec::new(),
+            cwd: None,
+        }
+    );
+    assert_eq!(
+        evaluated.config.steps[3].kind,
+        StepKind::Script {
+            interpreter: ScriptInterpreter::Powershell,
+            path: Some("scripts/win.ps1".into()),
+            inline: None,
+            args: Vec::new(),
+            cwd: None,
+        }
+    );
+    assert_eq!(
+        evaluated.config.steps[4].kind,
+        StepKind::Script {
+            interpreter: ScriptInterpreter::Python,
+            path: None,
+            inline: Some("print('hello from python')".to_owned()),
+            args: Vec::new(),
+            cwd: Some("/opt".to_owned()),
+        }
+    );
+    assert_eq!(
+        evaluated.config.steps[5].kind,
+        StepKind::Script {
+            interpreter: ScriptInterpreter::Custom("ruby".to_owned()),
+            path: None,
+            inline: Some("puts 'hi'".to_owned()),
+            args: Vec::new(),
+            cwd: None,
+        }
+    );
+    assert!(matches!(
+        evaluated.config.steps[6].kind,
+        StepKind::Vjs { .. }
+    ));
+    assert!(matches!(
+        evaluated.config.steps[7].kind,
+        StepKind::Vaelhearth { .. }
+    ));
+
+    for fmt in [ConfigFormat::Json, ConfigFormat::Yaml, ConfigFormat::Toml] {
+        let rendered = render_config(&evaluated.config, fmt).unwrap();
+        let reparsed = parse_config(&rendered, fmt).unwrap();
+        assert_eq!(reparsed, evaluated.config);
+    }
+}
+
+#[test]
+fn evaluates_recipe_with_spaces_and_special_chars_in_filename() {
+    let dir = TempDir::new().unwrap();
+    let recipe = dir.path().join("my recipe (v1) 'test'.vts");
+    std::fs::write(
+        &recipe,
+        r#"
+import { defineImage, execStep } from "vael:imago";
+import { kvmCloudImage } from "vael:imago/kvm";
+
+export default defineImage({
+  name: "special-filename-test",
+  os: "linux",
+  builder: kvmCloudImage({ cloudImage: "ubuntu.qcow2" }),
+  steps: [execStep("ok", ["echo", "ok"])],
+});
+"#,
+    )
+    .unwrap();
+
+    let evaluated =
+        evaluate_recipe(&recipe, EvalOptions::default()).expect("evaluate special name");
+    assert_eq!(evaluated.config.name, "special-filename-test");
 }

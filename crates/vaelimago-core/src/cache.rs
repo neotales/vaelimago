@@ -8,6 +8,7 @@ use time::OffsetDateTime;
 
 use crate::config::{CachePolicy, ImageConfig, StepSpec};
 use crate::error::{CoreError, Result};
+use crate::secrets::SecretRedactor;
 
 const CACHE_SCHEMA_V1: &[u8] = b"vaelimago.cache.v1\0";
 
@@ -15,14 +16,24 @@ const CACHE_SCHEMA_V1: &[u8] = b"vaelimago.cache.v1\0";
 ///
 /// Explicitly excludes ephemeral SSH keys, vault secret values, and runtime-only endpoints.
 pub fn builder_profile_digest(config: &ImageConfig) -> Result<String> {
-    let serialized = serde_json::to_vec(&serde_json::json!({
+    builder_profile_digest_redacted(config, &SecretRedactor::new())
+}
+
+/// Computes a deterministic BLAKE3 digest representing the builder hardware/profile,
+/// scrubbing any secrets registered in `redactor` before hashing.
+pub fn builder_profile_digest_redacted(
+    config: &ImageConfig,
+    redactor: &SecretRedactor,
+) -> Result<String> {
+    let serialized = serde_json::to_string(&serde_json::json!({
         "schemaVersion": config.schema_version,
         "os": config.os,
         "arch": config.arch,
         "builder": config.builder,
     }))
     .map_err(|e| CoreError::Cache(e.to_string()))?;
-    let hash = blake3::hash(&serialized);
+    let scrubbed = redactor.redact(&serialized);
+    let hash = blake3::hash(scrubbed.as_bytes());
     Ok(hash.to_hex().to_string())
 }
 
@@ -35,13 +46,32 @@ pub fn compute_step_cache_key(
     config: &ImageConfig,
     profile_digest: &str,
 ) -> Result<String> {
-    let step_json = serde_json::to_vec(&serde_json::json!({
+    compute_step_cache_key_redacted(
+        parent_key,
+        step,
+        config,
+        profile_digest,
+        &SecretRedactor::new(),
+    )
+}
+
+/// Computes the deterministic cache key for a single step chained onto `parent_key`,
+/// scrubbing any secrets registered in `redactor` before hashing.
+pub fn compute_step_cache_key_redacted(
+    parent_key: &str,
+    step: &StepSpec,
+    config: &ImageConfig,
+    profile_digest: &str,
+    redactor: &SecretRedactor,
+) -> Result<String> {
+    let step_json_raw = serde_json::to_string(&serde_json::json!({
         "id": step.id,
         "env": step.env,
         "secretEnvKeys": step.secret_env.keys().collect::<Vec<_>>(),
         "kind": step.kind,
     }))
     .map_err(|e| CoreError::Cache(e.to_string()))?;
+    let step_json = redactor.redact(&step_json_raw);
 
     let mut hasher = blake3::Hasher::new();
     hasher.update(CACHE_SCHEMA_V1);
@@ -49,7 +79,7 @@ pub fn compute_step_cache_key(
     hasher.update(b"\0");
     hasher.update(step.id.as_bytes());
     hasher.update(b"\0");
-    hasher.update(&step_json);
+    hasher.update(step_json.as_bytes());
     hasher.update(b"\0");
     hasher.update(config.os.as_str().as_bytes());
     hasher.update(b":");

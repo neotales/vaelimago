@@ -1099,6 +1099,28 @@ pub struct StepSpec {
     pub kind: StepKind,
 }
 
+/// Supported script interpreters for [`StepKind::Script`].
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScriptInterpreter {
+    /// POSIX `/bin/sh` (`-eu`).
+    Sh,
+    /// GNU Bash (`bash -euo pipefail`).
+    Bash,
+    /// Cross-platform PowerShell (`pwsh`).
+    Pwsh,
+    /// Windows PowerShell (`powershell.exe`).
+    Powershell,
+    /// Python (auto-probes `python3` / `python` on Unix, `python` / `py -3` on Windows).
+    Python,
+    /// Python 3 (`python3`).
+    Python3,
+    /// Windows Command Prompt (`cmd.exe /C`).
+    Cmd,
+    /// Custom interpreter binary/command.
+    Custom(String),
+}
+
 /// Supported declarative provisioning actions.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -1115,6 +1137,23 @@ pub enum StepKind {
         /// Interpreter binary (defaults to `/bin/sh` on Unix, `powershell` on Windows).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         interpreter: Option<String>,
+    },
+    /// Stage a local or inline script file and execute it via an explicit interpreter.
+    Script {
+        /// Target script interpreter.
+        interpreter: ScriptInterpreter,
+        /// Local host path to the script file (mutually exclusive with `inline`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<PathBuf>,
+        /// Inline script source text (mutually exclusive with `path`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inline: Option<String>,
+        /// Literal CLI arguments forwarded to the script.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        /// Optional working directory inside the guest.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
     },
     /// Upload a local file to the guest over SFTP.
     Upload {
@@ -1227,7 +1266,7 @@ pub struct ArtifactConfig {
     /// Emit `CycloneDX` 1.5 SBOM (`sbom.cdx.json`).
     #[serde(default = "default_true")]
     pub emit_sbom: bool,
-    /// Optional path to raw 32-byte hex/base64 or PEM Ed25519 signing key for `.sig`.
+    /// Optional path to raw 32-byte hex or base64 Ed25519 signing seed for `.sig`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_key_path: Option<PathBuf>,
     /// Emit `CHECKSUMS.txt` with SHA-256 and BLAKE3 digests.

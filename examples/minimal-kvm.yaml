@@ -29,3 +29,8 @@ steps:
     argv:
       - uname
       - -r
+  - id: configure-host
+    kind: script
+    interpreter: bash
+    inline: |
+      echo "configuring $(hostname)"

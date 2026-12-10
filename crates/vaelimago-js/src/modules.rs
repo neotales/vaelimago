@@ -19,11 +19,17 @@ pub struct EvalSecretState {
 }
 
 impl EvalSecretState {
-    /// Creates a new [`EvalSecretState`] with an optional custom [`VaultResolver`].
+    /// Creates a new [`EvalSecretState`] with a [`VaultResolver`].
     #[must_use]
     pub fn new(resolver: VaultResolver, redactor: SecretRedactor) -> Self {
+        Self::with_resolver(Arc::new(resolver), redactor)
+    }
+
+    /// Creates a new [`EvalSecretState`] backed by a shared [`Arc<VaultResolver>`].
+    #[must_use]
+    pub fn with_resolver(resolver: Arc<VaultResolver>, redactor: SecretRedactor) -> Self {
         Self {
-            resolver: Arc::new(resolver),
+            resolver,
             store: Arc::new(Mutex::new(SecretStore::new())),
             redactor,
         }
@@ -86,6 +92,31 @@ fn build_root_module() -> HostModule {
             map.insert("kind".to_owned(), HostValue::String("shell".to_owned()));
             map.insert("command".to_owned(), HostValue::String(command));
             Ok(HostValue::Object(map))
+        })
+        .with_sync_fn("scriptStep", |_ctx, args| {
+            let id = expect_string_arg(&args, 0, "scriptStep(id, options)")?;
+            let mut map = expect_object_arg(&args, 1, "scriptStep(id, options)")?;
+            if !map.contains_key("interpreter") {
+                return Err(HostError::type_error(
+                    "scriptStep(id, options): options.interpreter is required",
+                ));
+            }
+            map.insert("id".to_owned(), HostValue::String(id));
+            map.insert("kind".to_owned(), HostValue::String("script".to_owned()));
+            Ok(HostValue::Object(map))
+        })
+        .with_sync_fn("bashStep", |_ctx, args| {
+            build_script_shorthand_step(&args, "bashStep(id, scriptOrOptions, options?)", "bash")
+        })
+        .with_sync_fn("pwshStep", |_ctx, args| {
+            build_script_shorthand_step(&args, "pwshStep(id, scriptOrOptions, options?)", "pwsh")
+        })
+        .with_sync_fn("pythonStep", |_ctx, args| {
+            build_script_shorthand_step(
+                &args,
+                "pythonStep(id, scriptOrOptions, options?)",
+                "python",
+            )
         })
         .with_sync_fn("uploadStep", |_ctx, args| {
             let id = expect_string_arg(&args, 0, "uploadStep(id, source, destination, options?)")?;
@@ -400,6 +431,35 @@ fn build_secrets_module(secrets: EvalSecretState) -> HostModule {
                 .map_err(|e| HostError::with_code("VIMG_SECRET_ERROR", e.to_string()))?;
             Ok(HostValue::String(resolved.as_str().to_owned()))
         })
+}
+
+fn build_script_shorthand_step(
+    args: &[HostValue],
+    sig: &str,
+    default_interpreter: &str,
+) -> Result<HostValue, HostError> {
+    let id = expect_string_arg(args, 0, sig)?;
+    let mut map = optional_object_arg(args, 2)?;
+    match args.get(1) {
+        Some(HostValue::String(inline)) => {
+            map.insert("inline".to_owned(), HostValue::String(inline.clone()));
+        }
+        Some(HostValue::Object(src)) => {
+            for (k, v) in src {
+                map.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+        _ => {
+            return Err(HostError::type_error(format!(
+                "{sig}: argument 1 must be an inline script string or {{ path }} object"
+            )));
+        }
+    }
+    map.insert("id".to_owned(), HostValue::String(id));
+    map.insert("kind".to_owned(), HostValue::String("script".to_owned()));
+    map.entry("interpreter".to_owned())
+        .or_insert_with(|| HostValue::String(default_interpreter.to_owned()));
+    Ok(HostValue::Object(map))
 }
 
 fn expect_object_arg(

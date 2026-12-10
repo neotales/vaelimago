@@ -14,7 +14,7 @@ use neotales_ssh::sftp::{SftpAttributes, SftpOpenFlags};
 use tracing::{debug, info};
 use zeroize::Zeroizing;
 
-use vaelimago_core::{SecretRedactor, SshAuthMode, SshConfig};
+use vaelimago_core::{GuestOs, SecretRedactor, SshAuthMode, SshConfig};
 
 use crate::certs::EphemeralBuildIdentity;
 use crate::error::{Result, SshError};
@@ -30,6 +30,8 @@ pub struct SshTarget {
     pub username: String,
     /// Principal expected on the guest's SSH host certificate (usually `"127.0.0.1"` or guest IP).
     pub host_principal: String,
+    /// Target guest OS (determines POSIX vs PowerShell environment quoting).
+    pub os: GuestOs,
     /// Ephemeral per-build identity (User CA + User Cert + Host CA + Host Cert).
     pub identity: EphemeralBuildIdentity,
     /// Communicator settings (`auth_mode`, timeouts, host cert verification).
@@ -109,7 +111,8 @@ impl SshCommunicator {
         Ok(())
     }
 
-    /// Executes a command string over SSH, injecting `env` (POSIX `KEY='VAL' ...` prefix)
+    /// Executes a command string over SSH, injecting `env` for `target.os`
+    /// (`KEY='VAL' ...` on Unix or `$env:KEY='VAL'; ...` on Windows)
     /// and scrubbing output via [`SecretRedactor`].
     pub async fn exec(
         &self,
@@ -117,7 +120,7 @@ impl SshCommunicator {
         env: &BTreeMap<String, String>,
         secrets: &BTreeMap<String, Zeroizing<String>>,
     ) -> Result<ExecOutput> {
-        let full_cmd = build_command_with_env(command, env, secrets);
+        let full_cmd = build_command_with_env(self.target.os, command, env, secrets);
         let target = self.target.clone();
         let redactor = self.redactor.clone();
 
@@ -251,18 +254,34 @@ fn ensure_remote_parent_dirs<T: Read + std::io::Write>(
     sftp: &mut neotales_ssh::SftpClient<T>,
     remote_path: &str,
 ) {
-    if !remote_path.starts_with('/') {
+    if remote_path.starts_with('/') {
+        let parts: Vec<&str> = remote_path.trim_start_matches('/').split('/').collect();
+        if parts.len() <= 1 {
+            return;
+        }
+        let mut cur = String::new();
+        for dir in &parts[..parts.len() - 1] {
+            cur.push('/');
+            cur.push_str(dir);
+            let _ = sftp.mkdir_default(cur.as_bytes());
+        }
         return;
     }
-    let parts: Vec<&str> = remote_path.trim_start_matches('/').split('/').collect();
-    if parts.len() <= 1 {
-        return;
-    }
-    let mut cur = String::new();
-    for dir in &parts[..parts.len() - 1] {
-        cur.push('/');
-        cur.push_str(dir);
-        let _ = sftp.mkdir_default(cur.as_bytes());
+
+    // Handle Windows drive paths like `C:\ProgramData\vimg\scripts\step.ps1`.
+    let bytes = remote_path.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let rest = &remote_path[2..].trim_start_matches(['\\', '/']);
+        let parts: Vec<&str> = rest.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
+        if parts.len() <= 1 {
+            return;
+        }
+        let mut cur = remote_path[..2].to_owned();
+        for dir in &parts[..parts.len() - 1] {
+            cur.push('\\');
+            cur.push_str(dir);
+            let _ = sftp.mkdir_default(cur.as_bytes());
+        }
     }
 }
 
@@ -314,7 +333,11 @@ pub fn connect_blocking(
         .map_err(|e| SshError::Connect(format!("SSH connection/auth failed: {e}")))
 }
 
-fn build_command_with_env(
+/// Builds the remote SSH command string with environment & secret bindings
+/// formatted for `os` (POSIX `KEY='VAL' cmd` on Unix; PowerShell `$env:KEY='VAL'; cmd` on Windows).
+#[must_use]
+pub fn build_command_with_env(
+    os: GuestOs,
     command: &str,
     env: &BTreeMap<String, String>,
     secrets: &BTreeMap<String, Zeroizing<String>>,
@@ -323,20 +346,45 @@ fn build_command_with_env(
         return Zeroizing::new(command.to_owned());
     }
     let mut prefix = Zeroizing::new(String::new());
-    for (k, v) in env {
-        prefix.push_str(k);
-        prefix.push('=');
-        prefix.push_str(&shell_single_quote(v));
-        prefix.push(' ');
+    match os {
+        GuestOs::Windows => {
+            for (k, v) in env {
+                prefix.push_str("$env:");
+                prefix.push_str(k);
+                prefix.push('=');
+                prefix.push_str(&powershell_single_quote(v));
+                prefix.push_str("; ");
+            }
+            for (k, v) in secrets {
+                prefix.push_str("$env:");
+                prefix.push_str(k);
+                prefix.push('=');
+                prefix.push_str(&powershell_single_quote(v.as_str()));
+                prefix.push_str("; ");
+            }
+            prefix.push_str(command);
+        }
+        GuestOs::Linux | GuestOs::Freebsd | GuestOs::Openbsd => {
+            for (k, v) in env {
+                prefix.push_str(k);
+                prefix.push('=');
+                prefix.push_str(&shell_single_quote(v));
+                prefix.push(' ');
+            }
+            for (k, v) in secrets {
+                prefix.push_str(k);
+                prefix.push('=');
+                prefix.push_str(&shell_single_quote(v.as_str()));
+                prefix.push(' ');
+            }
+            prefix.push_str(command);
+        }
     }
-    for (k, v) in secrets {
-        prefix.push_str(k);
-        prefix.push('=');
-        prefix.push_str(&shell_single_quote(v.as_str()));
-        prefix.push(' ');
-    }
-    prefix.push_str(command);
     prefix
+}
+
+fn powershell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
 }
 
 fn shell_single_quote(value: &str) -> String {

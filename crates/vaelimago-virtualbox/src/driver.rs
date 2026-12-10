@@ -9,8 +9,8 @@ use serde_json::json;
 use tracing::{info, warn};
 use vaelimago_core::{
     BuildContext, BuildResult, BuilderConfig, BuiltArtifact, CacheEntry, CachePolicy, CoreError,
-    GuestOs, ImageConfig, ImageDriver, Result, VirtualboxBuilderConfig, builder_profile_digest,
-    compute_step_cache_key, now_unix_secs,
+    GuestOs, ImageConfig, ImageDriver, Result, VirtualboxBuilderConfig,
+    builder_profile_digest_redacted, compute_step_cache_key_redacted, now_unix_secs,
 };
 use vaelimago_iso::write_seed_iso_for_build;
 use vaelimago_ssh::{
@@ -167,6 +167,7 @@ impl<R: VBoxRunner> VirtualboxDriver<R> {
             port: ssh_host_port,
             username: ctx.config.ssh.username.clone(),
             host_principal: "127.0.0.1".to_owned(),
+            os: ctx.config.os,
             identity,
             config: ctx.config.ssh.clone(),
         };
@@ -175,7 +176,7 @@ impl<R: VBoxRunner> VirtualboxDriver<R> {
             .await
             .map_err(|e| VirtualboxError::Ssh(e.to_string()))?;
 
-        let profile_digest = builder_profile_digest(&ctx.config)?;
+        let profile_digest = builder_profile_digest_redacted(&ctx.config, &ctx.redactor)?;
         let mut parent_key = format!(
             "base:{}:{}:{}",
             ctx.config.name,
@@ -192,13 +193,20 @@ impl<R: VBoxRunner> VirtualboxDriver<R> {
                 step,
                 &mut ctx.secrets,
                 &ctx.redactor,
+                &ctx.resolver,
                 &mut runtime_mgr,
                 ctx.unsafe_no_seal,
             )
             .await
             .map_err(|e| VirtualboxError::StepFailed(ctx.redactor.redact(&e.to_string())))?;
 
-            let step_key = compute_step_cache_key(&parent_key, step, &ctx.config, &profile_digest)?;
+            let step_key = compute_step_cache_key_redacted(
+                &parent_key,
+                step,
+                &ctx.config,
+                &profile_digest,
+                &ctx.redactor,
+            )?;
             if step.cache != CachePolicy::Never {
                 let snap_name = format!("vimg-step-{idx}");
                 let snap_cmd = argv_snapshot_take(vm_name, &snap_name);

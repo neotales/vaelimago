@@ -25,7 +25,8 @@ It builds repeatable, sealed, signed images for **KVM/QEMU** (native or Linux co
      - Windows: `VIMG_SEED` (`Autounattend.xml`, `bootstrap.ps1`, optional `OpenSSH-Win64.msi`, `sysprep-unattend.xml`).
    - Standalone CLI inspection and validation via `vimg seed render`, `vimg seed iso`, `vimg seed validate`, and `vimg inspect` (pure-Rust ISO/QCOW2/VHDX/GPT/FAT32 inspection via `hadris-iso`, `imago`, `vhdx`, `gptman`, `fatfs`).
 
-4. **Easy SFTP Push & Ordered Execution of `vjs` and `vaelhearth`**
+4. **First-Class Native Guest Scripting & SFTP Push of `vjs` / `vaelhearth`**
+   - Run native guest scripts directly over SSH via `StepKind::Script` (`bashStep`, `pwshStep`, `pythonStep`, `scriptStep`) supporting `bash`, `sh`, `pwsh`/`powershell`, `python`/`python3`, `cmd`, and custom interpreters.
    - Push `vjs-lite` / `vjs` or `vaelhearth` (`vh`) directly to the guest over SFTP without polluting host state.
    - Execute ordered `vjsStep` scripts (local, inline, or remote `jsr:`/`https:`) and `vaelhearthStep` actions (built-in OS tools or remote `gh:` scripts), honoring `keep: false | true` during mandatory pre-seal sanitization.
 

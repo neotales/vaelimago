@@ -1,14 +1,17 @@
 //! `ImageDriver` trait, build context, dry-run planning, and execution result contracts.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::cache::{CacheIndex, builder_profile_digest, compute_step_cache_key, now_unix_secs};
+use crate::cache::{
+    CacheIndex, builder_profile_digest_redacted, compute_step_cache_key_redacted, now_unix_secs,
+};
 use crate::config::{CachePolicy, ImageConfig};
 use crate::error::Result;
-use crate::secrets::{SecretRedactor, SecretStore};
+use crate::secrets::{SecretRedactor, SecretStore, VaultResolver};
 
 /// Cache prediction state for `vimg plan`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -44,7 +47,19 @@ pub fn compute_plan(
     no_cache: bool,
     from_step: Option<&str>,
 ) -> Result<Vec<PlannedStep>> {
-    let profile = builder_profile_digest(config)?;
+    compute_plan_redacted(config, cache, no_cache, from_step, &SecretRedactor::new())
+}
+
+/// Computes the deterministic step execution plan for an [`ImageConfig`] without
+/// invoking any hypervisor, scrubbing registered secrets before hashing.
+pub fn compute_plan_redacted(
+    config: &ImageConfig,
+    cache: &CacheIndex,
+    no_cache: bool,
+    from_step: Option<&str>,
+    redactor: &SecretRedactor,
+) -> Result<Vec<PlannedStep>> {
+    let profile = builder_profile_digest_redacted(config, redactor)?;
     let now = now_unix_secs();
     let mut parent_key = format!(
         "base:{}:{}:{}",
@@ -62,7 +77,7 @@ pub fn compute_plan(
             upstream_dirty = true;
         }
 
-        let key = compute_step_cache_key(&parent_key, step, config, &profile)?;
+        let key = compute_step_cache_key_redacted(&parent_key, step, config, &profile, redactor)?;
         let status = if no_cache || step.cache == CachePolicy::Never {
             upstream_dirty = true;
             PlanCacheStatus::Bypass
@@ -97,6 +112,8 @@ pub struct BuildContext {
     pub secrets: SecretStore,
     /// Shared secret redactor for logs and output.
     pub redactor: SecretRedactor,
+    /// Shared vault resolver (`nv://` + `env://`) available to drivers and steps.
+    pub resolver: Arc<VaultResolver>,
     /// Step checkpoint cache directory.
     pub cache_dir: PathBuf,
     /// Loaded cache index.

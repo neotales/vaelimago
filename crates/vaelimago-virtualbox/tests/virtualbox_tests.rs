@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use vaelimago_core::{
     ArtifactConfig, BuildContext, BuilderConfig, CacheIndex, DiskFormat, FirmwareKind, GuestArch,
     GuestOs, ImageConfig, ImageDriver, SealConfig, SecretRedactor, SecretStore, SeedConfig,
-    SshConfig, VirtualboxBuilderConfig, VirtualboxExportFormat,
+    SshConfig, VaultResolver, VirtualboxBuilderConfig, VirtualboxExportFormat,
 };
 use vaelimago_virtualbox::{
     Result, VBoxRunner, VirtualboxDriver, VirtualboxError, argv_acpipowerbutton,
@@ -368,6 +368,7 @@ async fn virtualbox_driver_build_cleans_up_vm_on_failure() {
         config: cfg,
         secrets: SecretStore::new(),
         redactor: SecretRedactor::new(),
+        resolver: Arc::new(VaultResolver::new()),
         cache_dir: tmp.path().join("cache"),
         cache: CacheIndex::default(),
         work_dir: tmp.path().join("work"),

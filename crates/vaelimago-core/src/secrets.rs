@@ -64,6 +64,23 @@ impl SecretRedactor {
             if b64.len() >= 6 && !guard.iter().any(|s| s.as_str() == b64) {
                 guard.push(Zeroizing::new(b64));
             }
+            if let Ok(quoted) = serde_json::to_string(raw) {
+                let quoted = Zeroizing::new(quoted);
+                let inner = quoted
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .unwrap_or(quoted.as_str());
+                if inner != raw && !inner.is_empty() && !guard.iter().any(|s| s.as_str() == inner) {
+                    guard.push(Zeroizing::new(inner.to_owned()));
+                }
+            }
+            if raw.contains('\'') {
+                let yaml_sq = Zeroizing::new(raw.replace('\'', "''"));
+                if yaml_sq.as_str() != raw && !guard.iter().any(|s| s.as_str() == yaml_sq.as_str())
+                {
+                    guard.push(yaml_sq);
+                }
+            }
         }
     }
 
@@ -78,12 +95,76 @@ impl SecretRedactor {
         let mut sorted: Vec<&str> = guard.iter().map(|s| s.as_str()).collect();
         sorted.sort_by_key(|s| std::cmp::Reverse(s.len()));
         for secret in sorted {
-            if !secret.is_empty() && out.contains(secret) {
-                out = out.replace(secret, "[REDACTED]");
+            if !secret.is_empty() {
+                if out.contains(secret) {
+                    out = out.replace(secret, "[REDACTED]");
+                }
+                if secret.contains('\n') {
+                    out = redact_multiline_indented(&out, secret);
+                }
             }
         }
         out
     }
+}
+
+fn redact_multiline_indented(input: &str, secret: &str) -> String {
+    let lines: Vec<&str> = secret
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    if lines.len() < 2 || lines[0].is_empty() {
+        return input.to_owned();
+    }
+
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0_usize;
+    let first = lines[0];
+
+    while let Some(rel_idx) = input[cursor..].find(first) {
+        let match_start = cursor + rel_idx;
+        let mut pos = match_start + first.len();
+        let mut matched = true;
+
+        for line in &lines[1..] {
+            if input[pos..].starts_with("\r\n") {
+                pos += 2;
+            } else if input[pos..].starts_with('\n') {
+                pos += 1;
+            } else {
+                matched = false;
+                break;
+            }
+            if !line.is_empty() {
+                while let Some(b) = input.as_bytes().get(pos)
+                    && matches!(*b, b' ' | b'\t')
+                {
+                    pos += 1;
+                }
+                if input[pos..].starts_with(line) {
+                    pos += line.len();
+                } else {
+                    matched = false;
+                    break;
+                }
+            }
+        }
+
+        if matched {
+            out.push_str(&input[cursor..match_start]);
+            out.push_str("[REDACTED]");
+            cursor = pos;
+        } else {
+            let step = input[match_start..]
+                .chars()
+                .next()
+                .map_or(1, char::len_utf8);
+            out.push_str(&input[cursor..match_start + step]);
+            cursor = match_start + step;
+        }
+    }
+    out.push_str(&input[cursor..]);
+    out
 }
 
 /// Ephemeral RAM-only store of resolved secrets keyed by URI or logical name.

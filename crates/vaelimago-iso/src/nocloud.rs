@@ -63,7 +63,7 @@ pub fn build_nocloud_seed(
     }
 
     let mut ud = String::from("#cloud-config\n");
-    let _ = writeln!(ud, "hostname: {hostname}");
+    let _ = writeln!(ud, "hostname: {}", yaml_quote(&hostname));
     ud.push_str("manage_etc_hosts: true\n");
     ud.push_str("ssh_pwauth: false\n");
     if let Some(tz) = &linux_seed.timezone {
@@ -83,7 +83,7 @@ pub fn build_nocloud_seed(
     }
 
     ud.push_str("users:\n");
-    let _ = writeln!(ud, "  - name: {}", config.ssh.username);
+    let _ = writeln!(ud, "  - name: {}", yaml_quote(&config.ssh.username));
     ud.push_str("    sudo: ALL=(ALL) NOPASSWD:ALL\n");
     ud.push_str("    shell: /bin/bash\n");
     ud.push_str("    lock_passwd: true\n");

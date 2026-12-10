@@ -8,6 +8,7 @@
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use tracing::info;
@@ -15,8 +16,9 @@ use vaelimago_container::ContainerDriver;
 use vaelimago_core::{
     BuildContext, BuilderConfig, CacheIndex, ConfigFormat, ContainerBuilderMode,
     ContainerExecConfig, CoreError, ExecutionMode, ImageConfig, ImageDriver, PlanCacheStatus,
-    Result, SecretRedactor, SecretStore, compute_plan, emit_artifact_bundle, generate_json_schema,
-    generate_signing_keypair, parse_config, render_config, validate_config, verify_manifest_bundle,
+    Result, SecretRedactor, SecretStore, VaultResolver, compute_plan_redacted,
+    emit_artifact_bundle_redacted, generate_json_schema, generate_signing_keypair, parse_config,
+    render_config, validate_config, verify_manifest_bundle,
 };
 use vaelimago_dts::emit_types_dir;
 use vaelimago_hyperv::HypervDriver;
@@ -84,6 +86,9 @@ enum Commands {
         /// Require locked remote imports in `vael.lock`.
         #[arg(long)]
         frozen_lockfile: bool,
+        /// Emit resolved `getSecret(...)` values in plaintext instead of redacting them.
+        #[arg(long)]
+        allow_plaintext_secrets: bool,
     },
     /// Compute the deterministic BLAKE3 step execution & cache plan without running a hypervisor.
     Plan {
@@ -284,7 +289,14 @@ async fn run(cli: Cli, shared_redactor: &SecretRedactor) -> Result<()> {
             offline,
             frozen_lockfile,
         } => {
-            let loaded = load_input(&input, format.as_deref(), &vars, offline, frozen_lockfile)?;
+            let loaded = load_input(
+                &input,
+                format.as_deref(),
+                &vars,
+                offline,
+                frozen_lockfile,
+                None,
+            )?;
             if preflight {
                 preflight_driver(&loaded.config)?;
             }
@@ -307,6 +319,7 @@ async fn run(cli: Cli, shared_redactor: &SecretRedactor) -> Result<()> {
             vars,
             offline,
             frozen_lockfile,
+            allow_plaintext_secrets,
         } => {
             let out_fmt = ConfigFormat::parse_name(&format)?;
             let loaded = load_input(
@@ -315,9 +328,15 @@ async fn run(cli: Cli, shared_redactor: &SecretRedactor) -> Result<()> {
                 &vars,
                 offline,
                 frozen_lockfile,
+                None,
             )?;
             let rendered = render_config(&loaded.config, out_fmt)?;
-            write_text_output(output.as_deref(), &rendered)
+            let output_text = if allow_plaintext_secrets {
+                rendered
+            } else {
+                loaded.redactor.redact(&shared_redactor.redact(&rendered))
+            };
+            write_text_output(output.as_deref(), &output_text)
         }
         Commands::Plan {
             input,
@@ -328,10 +347,16 @@ async fn run(cli: Cli, shared_redactor: &SecretRedactor) -> Result<()> {
             json,
             vars,
         } => {
-            let loaded = load_input(&input, format.as_deref(), &vars, false, false)?;
+            let loaded = load_input(&input, format.as_deref(), &vars, false, false, None)?;
             let dir = cache_dir.unwrap_or_else(CacheIndex::default_cache_dir);
             let cache = CacheIndex::load(&dir)?;
-            let plan = compute_plan(&loaded.config, &cache, no_cache, from_step.as_deref())?;
+            let plan = compute_plan_redacted(
+                &loaded.config,
+                &cache,
+                no_cache,
+                from_step.as_deref(),
+                &loaded.redactor,
+            )?;
             if json {
                 let text = serde_json::to_string_pretty(&plan)
                     .map_err(|e| CoreError::Artifact(e.to_string()))?;
@@ -374,8 +399,15 @@ async fn run(cli: Cli, shared_redactor: &SecretRedactor) -> Result<()> {
             offline,
             frozen_lockfile,
         } => {
-            let mut loaded =
-                load_input(&input, format.as_deref(), &vars, offline, frozen_lockfile)?;
+            let resolver = Arc::new(VaultResolver::new());
+            let mut loaded = load_input(
+                &input,
+                format.as_deref(),
+                &vars,
+                offline,
+                frozen_lockfile,
+                Some(Arc::clone(&resolver)),
+            )?;
             if let Some(key_path) = sign_key {
                 loaded.config.artifacts.sign_key_path = Some(key_path);
             }
@@ -391,6 +423,7 @@ async fn run(cli: Cli, shared_redactor: &SecretRedactor) -> Result<()> {
                 config: loaded.config,
                 secrets: loaded.secrets,
                 redactor: loaded.redactor,
+                resolver,
                 cache_dir: c_dir.clone(),
                 cache,
                 work_dir: temp_work.path().to_path_buf(),
@@ -409,7 +442,12 @@ async fn run(cli: Cli, shared_redactor: &SecretRedactor) -> Result<()> {
                 }
             };
 
-            let manifest_path = emit_artifact_bundle(&ctx.config, &result, &ctx.output_dir)?;
+            let manifest_path = emit_artifact_bundle_redacted(
+                &ctx.config,
+                &result,
+                &ctx.output_dir,
+                &ctx.redactor,
+            )?;
             ctx.cache.save(&ctx.cache_dir)?;
             info!(manifest = %manifest_path.display(), "emitted build manifest bundle");
             println!(
@@ -428,7 +466,7 @@ async fn run(cli: Cli, shared_redactor: &SecretRedactor) -> Result<()> {
                 format,
                 vars,
             } => {
-                let loaded = load_input(&input, format.as_deref(), &vars, false, false)?;
+                let loaded = load_input(&input, format.as_deref(), &vars, false, false, None)?;
                 let build_id = uuid::Uuid::new_v4().simple().to_string();
                 let identity = build_seed_identity(&loaded.config, &build_id)?;
                 let written = render_seed_to_dir(&loaded.config, &identity, &build_id, &out)
@@ -442,7 +480,7 @@ async fn run(cli: Cli, shared_redactor: &SecretRedactor) -> Result<()> {
                 format,
                 vars,
             } => {
-                let loaded = load_input(&input, format.as_deref(), &vars, false, false)?;
+                let loaded = load_input(&input, format.as_deref(), &vars, false, false, None)?;
                 let build_id = uuid::Uuid::new_v4().simple().to_string();
                 let identity = build_seed_identity(&loaded.config, &build_id)?;
                 let iso = write_seed_iso_for_build(&loaded.config, &identity, &build_id, &out)
@@ -574,6 +612,7 @@ fn load_input(
     vars: &[(String, String)],
     offline: bool,
     frozen_lockfile: bool,
+    vault_resolver: Option<Arc<VaultResolver>>,
 ) -> Result<LoadedConfig> {
     if input == "-" {
         let mut raw = String::new();
@@ -602,6 +641,7 @@ fn load_input(
             path,
             EvalOptions {
                 vars: vars.iter().cloned().collect(),
+                vault_resolver,
                 offline,
                 frozen_lockfile,
                 ..Default::default()

@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use vaelimago_core::{
     ArtifactConfig, BuildContext, BuilderConfig, CacheIndex, GuestArch, GuestOs,
     HypervBuilderConfig, ImageConfig, ImageDriver, SealConfig, SecretRedactor, SecretStore,
-    SeedConfig, SshConfig,
+    SeedConfig, SshConfig, VaultResolver,
 };
 use vaelimago_hyperv::{
     HypervDriver, HypervError, PowerShellRunner, Result, encode_powershell_command,
@@ -262,6 +262,7 @@ async fn hyperv_driver_build_cleans_up_vm_on_failure() {
         config: cfg,
         secrets: SecretStore::new(),
         redactor: SecretRedactor::new(),
+        resolver: Arc::new(VaultResolver::new()),
         cache_dir: tmp.path().join("cache"),
         cache: CacheIndex::default(),
         work_dir: tmp.path().join("work"),

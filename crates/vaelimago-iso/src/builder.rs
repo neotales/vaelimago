@@ -88,7 +88,9 @@ pub fn collect_seed_files_for_build(
                 }
                 for (dest_name, src_path) in &win_cfg.extra_files {
                     let clean = dest_name.trim_start_matches('/');
-                    if clean.is_empty() || clean.split('/').any(|seg| seg.is_empty() || seg == "..")
+                    if dest_name.contains('\\')
+                        || clean.is_empty()
+                        || clean.split('/').any(|seg| seg.is_empty() || seg == "..")
                     {
                         return Err(IsoError::Iso(format!(
                             "invalid extra_files relative path `{dest_name}`"

@@ -24,10 +24,14 @@ pub const EXPECTED_EXPORTS: &[ImagoModuleContract] = &[
     ImagoModuleContract {
         specifier: "vael:imago",
         exports: &[
+            "bashStep",
             "defineImage",
             "execStep",
             "guestRuntime",
+            "pwshStep",
+            "pythonStep",
             "rebootStep",
+            "scriptStep",
             "sealConfig",
             "sealStep",
             "shellStep",

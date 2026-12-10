@@ -13,14 +13,15 @@ use neotales_ssh::{
 };
 use vaelimago_core::{
     ArtifactConfig, BuilderConfig, GuestArch, GuestOs, GuestRuntimeSpec, GuestToolKind,
-    ImageConfig, KvmBuilderConfig, SealConfig, SecretRedactor, SeedConfig, SshAuthMode, SshConfig,
-    VaelhearthAction,
+    ImageConfig, KvmBuilderConfig, ScriptInterpreter, SealConfig, SecretRedactor, SeedConfig,
+    SshAuthMode, SshConfig, VaelhearthAction,
 };
 use vaelimago_ssh::{
     EphemeralBuildIdentity, GuestRuntimeManager, SshCommunicator, SshTarget,
+    build_command_with_env, build_exec_command, build_script_file_command, build_shell_command,
     build_unix_seal_script_with_runtimes, build_vaelhearth_command, build_vjs_command,
     build_windows_seal_script_with_runtimes, format_remote_command, generate_ephemeral_x509,
-    reboot_and_wait, resolve_local_tool_binary,
+    reboot_and_wait, resolve_local_tool_binary, staged_script_path,
 };
 use zeroize::Zeroizing;
 
@@ -161,6 +162,7 @@ async fn e2e_ssh_certificate_auth_exec_redaction_and_reboot() {
         port: addr.port(),
         username: "vimg".to_owned(),
         host_principal: "127.0.0.1".to_owned(),
+        os: GuestOs::Linux,
         identity: identity.clone(),
         config: SshConfig {
             auth_mode: SshAuthMode::EphemeralCert,
@@ -212,6 +214,7 @@ fn seal_scripts_cover_linux_and_windows_sanitization() {
         GuestRuntimeSpec {
             tool: GuestToolKind::VjsLite,
             keep: false,
+            remote_staging_path: Some("/opt/custom/vjs-lite".to_owned()),
             ..GuestRuntimeSpec::default()
         },
         GuestRuntimeSpec {
@@ -221,18 +224,24 @@ fn seal_scripts_cover_linux_and_windows_sanitization() {
         },
     ];
     let linux = build_unix_seal_script_with_runtimes(GuestOs::Linux, &seal, &runtimes);
-    assert!(linux.contains("99-vimg-ephemeral.conf"));
-    assert!(linux.contains("/etc/machine-id"));
-    assert!(linux.contains("cloud-init clean"));
+    assert!(linux.contains("SUDO=\"\""));
+    assert!(linux.contains("[ \"$(id -u)\" -ne 0 ] && command -v sudo >/dev/null 2>&1"));
+    assert!(linux.contains("$SUDO rm -f /etc/ssh/sshd_config.d/99-vimg-ephemeral.conf"));
+    assert!(linux.contains("$SUDO sh -c ': > /etc/machine-id'"));
+    assert!(linux.contains("$SUDO cloud-init clean"));
+    assert!(linux.contains("$SUDO fstrim -a"));
+    assert!(linux.contains("$SUDO rm -f '/opt/custom/vjs-lite'"));
     assert!(linux.contains("ssh_host_*"));
     assert!(linux.contains("/usr/local/bin/vh"));
     assert!(!linux.contains("/usr/local/bin/vjs-lite"));
+    assert!(linux.contains("/tmp/.vimg-scripts"));
 
     let win = build_windows_seal_script_with_runtimes(&seal, &runtimes);
     assert!(win.contains("administrators_authorized_keys"));
     assert!(win.contains("Panther"));
     assert!(win.contains("sysprep.exe /generalize /oobe /shutdown /quiet"));
     assert!(win.contains(r"C:\Program Files\Vael\vh.exe"));
+    assert!(win.contains(r"C:\ProgramData\vimg\scripts"));
 }
 
 #[test]
@@ -376,4 +385,241 @@ fn guest_runtime_resolves_binary_and_formats_ordered_vh_and_vjs_commands() {
         ..GuestRuntimeSpec::default()
     };
     assert!(resolve_local_tool_binary(&missing_spec, GuestOs::Linux, GuestArch::X86_64).is_err());
+}
+
+#[test]
+fn build_shell_command_handles_all_interpreters_on_linux_and_windows() {
+    assert_eq!(
+        build_shell_command(GuestOs::Linux, "echo hi", None),
+        "/bin/sh -euc 'echo hi'"
+    );
+    assert_eq!(
+        build_shell_command(GuestOs::Linux, "echo hi", Some("/bin/sh")),
+        "/bin/sh -euc 'echo hi'"
+    );
+    assert_eq!(
+        build_shell_command(GuestOs::Linux, "echo hi", Some("sh")),
+        "/bin/sh -euc 'echo hi'"
+    );
+    assert_eq!(
+        build_shell_command(GuestOs::Linux, "set -x; echo hi", Some("bash")),
+        "bash -euo pipefail -c 'set -x; echo hi'"
+    );
+    assert_eq!(
+        build_shell_command(GuestOs::Linux, "Write-Host 'ok'", Some("pwsh")),
+        "pwsh -NoProfile -NonInteractive -Command 'Write-Host ''ok'''"
+    );
+    assert_eq!(
+        build_shell_command(GuestOs::Windows, "Write-Host 'ok'", None),
+        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command 'Write-Host ''ok'''"
+    );
+    assert_eq!(
+        build_shell_command(GuestOs::Windows, "Write-Host 'ok'", Some("powershell")),
+        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command 'Write-Host ''ok'''"
+    );
+    assert_eq!(
+        build_shell_command(GuestOs::Linux, "print(1)", Some("python3")),
+        "python3 -c 'print(1)'"
+    );
+    let py_linux = build_shell_command(GuestOs::Linux, "print(1)", Some("python"));
+    assert!(py_linux.contains("command -v python3"));
+    assert!(py_linux.contains("command -v python"));
+    assert!(py_linux.contains("python/python3 is not installed on guest"));
+
+    let py_win = build_shell_command(GuestOs::Windows, "print(1)", Some("python"));
+    assert!(py_win.contains("Get-Command python"));
+    assert!(py_win.contains("Get-Command py"));
+    assert!(py_win.contains("python/python3 is not installed on guest"));
+
+    assert_eq!(
+        build_shell_command(GuestOs::Windows, "echo ok", Some("cmd")),
+        r#"cmd.exe /C "echo ok""#
+    );
+    assert_eq!(
+        build_shell_command(GuestOs::Linux, "puts 'hi'", Some("ruby")),
+        "ruby -c 'puts '\\''hi'\\'''"
+    );
+}
+
+#[test]
+fn build_script_file_command_and_staging_paths_cover_all_interpreters() {
+    assert_eq!(
+        staged_script_path(
+            GuestOs::Linux,
+            "prep/step 1",
+            &ScriptInterpreter::Bash,
+            None
+        ),
+        "/tmp/.vimg-scripts/prep_step_1.sh"
+    );
+    assert_eq!(
+        staged_script_path(
+            GuestOs::Windows,
+            "win-setup",
+            &ScriptInterpreter::Pwsh,
+            None
+        ),
+        r"C:\ProgramData\vimg\scripts\win-setup.ps1"
+    );
+    assert_eq!(
+        staged_script_path(GuestOs::Linux, "py-init", &ScriptInterpreter::Python, None),
+        "/tmp/.vimg-scripts/py-init.py"
+    );
+    assert_eq!(
+        staged_script_path(GuestOs::Windows, "bat-init", &ScriptInterpreter::Cmd, None),
+        r"C:\ProgramData\vimg\scripts\bat-init.cmd"
+    );
+
+    let args = vec!["--flag".to_owned(), "two words".to_owned()];
+
+    assert_eq!(
+        build_script_file_command(
+            GuestOs::Linux,
+            &ScriptInterpreter::Sh,
+            "/tmp/.vimg-scripts/s.sh",
+            &args,
+            None
+        ),
+        "/bin/sh -eu '/tmp/.vimg-scripts/s.sh' '--flag' 'two words'"
+    );
+    assert_eq!(
+        build_script_file_command(
+            GuestOs::Linux,
+            &ScriptInterpreter::Bash,
+            "/tmp/.vimg-scripts/s.sh",
+            &args,
+            None
+        ),
+        "bash -euo pipefail '/tmp/.vimg-scripts/s.sh' '--flag' 'two words'"
+    );
+    let bash_cwd = build_script_file_command(
+        GuestOs::Linux,
+        &ScriptInterpreter::Bash,
+        "/tmp/.vimg-scripts/s.sh",
+        &args,
+        Some("/opt/app"),
+    );
+    assert!(bash_cwd.contains("cd"));
+    assert!(bash_cwd.contains("/opt/app"));
+    assert!(bash_cwd.contains("bash -euo pipefail"));
+
+    assert_eq!(
+        build_script_file_command(
+            GuestOs::Linux,
+            &ScriptInterpreter::Pwsh,
+            "/tmp/.vimg-scripts/s.ps1",
+            &args,
+            None
+        ),
+        "pwsh -NoProfile -NonInteractive -File '/tmp/.vimg-scripts/s.ps1' '--flag' 'two words'"
+    );
+    assert_eq!(
+        build_script_file_command(
+            GuestOs::Windows,
+            &ScriptInterpreter::Pwsh,
+            r"C:\ProgramData\vimg\scripts\s.ps1",
+            &args,
+            None
+        ),
+        r#"pwsh -NoProfile -NonInteractive -File "C:\ProgramData\vimg\scripts\s.ps1" "--flag" "two words""#
+    );
+    assert_eq!(
+        build_script_file_command(
+            GuestOs::Windows,
+            &ScriptInterpreter::Powershell,
+            r"C:\ProgramData\vimg\scripts\s.ps1",
+            &args,
+            None
+        ),
+        r#"powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\ProgramData\vimg\scripts\s.ps1" "--flag" "two words""#
+    );
+    assert_eq!(
+        build_script_file_command(
+            GuestOs::Linux,
+            &ScriptInterpreter::Python3,
+            "/tmp/.vimg-scripts/s.py",
+            &args,
+            None
+        ),
+        "python3 '/tmp/.vimg-scripts/s.py' '--flag' 'two words'"
+    );
+
+    let py_unix = build_script_file_command(
+        GuestOs::Linux,
+        &ScriptInterpreter::Python,
+        "/tmp/.vimg-scripts/s.py",
+        &args,
+        Some("/work"),
+    );
+    assert!(py_unix.contains("command -v python3"));
+    assert!(py_unix.contains("command -v python"));
+    assert!(py_unix.contains("python/python3 is not installed on guest"));
+    assert!(py_unix.contains("/work"));
+
+    let py_win = build_script_file_command(
+        GuestOs::Windows,
+        &ScriptInterpreter::Python,
+        r"C:\ProgramData\vimg\scripts\s.py",
+        &args,
+        Some(r"C:\work"),
+    );
+    assert!(py_win.contains("Set-Location"));
+    assert!(py_win.contains("Get-Command python"));
+    assert!(py_win.contains("py -3"));
+
+    assert_eq!(
+        build_script_file_command(
+            GuestOs::Windows,
+            &ScriptInterpreter::Cmd,
+            r"C:\ProgramData\vimg\scripts\s.cmd",
+            &args,
+            None
+        ),
+        r#"cmd.exe /C "C:\ProgramData\vimg\scripts\s.cmd" "--flag" "two words""#
+    );
+    assert_eq!(
+        build_script_file_command(
+            GuestOs::Linux,
+            &ScriptInterpreter::Custom("ruby".to_owned()),
+            "/tmp/.vimg-scripts/s.rb",
+            &args,
+            None
+        ),
+        "ruby '/tmp/.vimg-scripts/s.rb' '--flag' 'two words'"
+    );
+}
+
+#[test]
+fn windows_and_unix_env_and_exec_quoting_are_safe() {
+    let env = BTreeMap::from([("PLAIN".to_owned(), "it's ok".to_owned())]);
+    let secrets = BTreeMap::from([(
+        "SECRET_TOKEN".to_owned(),
+        Zeroizing::new("p@ss'word".to_owned()),
+    )]);
+
+    let unix_cmd = build_command_with_env(GuestOs::Linux, "echo hi", &env, &secrets);
+    assert_eq!(
+        unix_cmd.as_str(),
+        "PLAIN='it'\\''s ok' SECRET_TOKEN='p@ss'\\''word' echo hi"
+    );
+
+    let win_cmd = build_command_with_env(GuestOs::Windows, "& 'hostname'", &env, &secrets);
+    assert_eq!(
+        win_cmd.as_str(),
+        "$env:PLAIN='it''s ok'; $env:SECRET_TOKEN='p@ss''word'; & 'hostname'"
+    );
+
+    let argv = vec![
+        r"C:\Program Files\tool.exe".to_owned(),
+        "arg'1".to_owned(),
+        "two words".to_owned(),
+    ];
+    assert_eq!(
+        build_exec_command(GuestOs::Windows, &argv),
+        r"& 'C:\Program Files\tool.exe' 'arg''1' 'two words'"
+    );
+    assert_eq!(
+        build_exec_command(GuestOs::Linux, &["/bin/echo".to_owned(), "it's".to_owned()]),
+        "'/bin/echo' 'it'\\''s'"
+    );
 }

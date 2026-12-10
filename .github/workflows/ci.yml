@@ -62,13 +62,17 @@ jobs:
       - name: Check workspace MSRV (1.100)
         run: |
           set -euo pipefail
-          declared=$(cargo metadata --no-deps --format-version 1 \
-            | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["rust_version"] or "")')
-          echo "rust-version: ${declared:-<unset>}"
-          if [ "$declared" != "1.100" ]; then
-            echo "::error::Workspace packages must declare rust-version = \"1.100\", found ${declared:-<unset>}."
-            exit 1
-          fi
+          cargo metadata --no-deps --format-version 1 | python3 -c '
+          import json, sys
+          pkgs = json.load(sys.stdin)["packages"]
+          bad = [(p["name"], p.get("rust_version")) for p in pkgs if p.get("rust_version") != "1.100"]
+          if bad:
+              for name, ver in bad:
+                  ver_str = ver or "<unset>"
+                  print(f"::error::Package {name} must declare rust-version = \"1.100\", found {ver_str}.")
+              sys.exit(1)
+          print(f"All {len(pkgs)} workspace packages declare rust-version = \"1.100\".")
+          '
 
       - name: Test on minimum supported Rust version
         run: cargo test --workspace

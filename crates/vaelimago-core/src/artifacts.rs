@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 use crate::config::{GuestArch, GuestOs, ImageConfig, SCHEMA_VERSION_V1};
 use crate::driver::{BuildResult, PackageRecord};
 use crate::error::{CoreError, Result};
+use crate::secrets::SecretRedactor;
 
 /// Manifest file name emitted alongside artifacts.
 pub const MANIFEST_FILENAME: &str = "manifest.vimg.json";
@@ -147,6 +148,18 @@ pub fn emit_artifact_bundle(
     result: &BuildResult,
     output_dir: &Path,
 ) -> Result<PathBuf> {
+    emit_artifact_bundle_redacted(config, result, output_dir, &SecretRedactor::new())
+}
+
+/// Emits `manifest.vimg.json`, optional `CHECKSUMS.txt`, optional `sbom.cdx.json`,
+/// and optional detached `.sig` into `output_dir`, scrubbing registered secrets
+/// before computing `inputsDigest`.
+pub fn emit_artifact_bundle_redacted(
+    config: &ImageConfig,
+    result: &BuildResult,
+    output_dir: &Path,
+    redactor: &SecretRedactor,
+) -> Result<PathBuf> {
     std::fs::create_dir_all(output_dir)?;
 
     let mut artifact_entries = Vec::with_capacity(result.artifacts.len());
@@ -174,9 +187,12 @@ pub fn emit_artifact_bundle(
         });
     }
 
-    let config_bytes =
-        serde_json::to_vec(config).map_err(|e| CoreError::Artifact(e.to_string()))?;
-    let inputs_digest = blake3::hash(&config_bytes).to_hex().to_string();
+    let config_json =
+        serde_json::to_string(config).map_err(|e| CoreError::Artifact(e.to_string()))?;
+    let scrubbed_config = redactor.redact(&config_json);
+    let inputs_digest = blake3::hash(scrubbed_config.as_bytes())
+        .to_hex()
+        .to_string();
     let built_at = OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned());
@@ -283,21 +299,26 @@ pub fn verify_manifest_bundle(
         .ok_or_else(|| CoreError::Artifact("manifest path has no parent directory".to_owned()))?;
 
     for entry in &manifest.artifacts {
-        let art_path = dir.join(&entry.name);
-        if art_path.is_file() {
-            let (sha256, blake3) = hash_file(&art_path)?;
-            if sha256 != entry.sha256 {
-                return Err(CoreError::Artifact(format!(
-                    "SHA-256 mismatch for `{}`: expected {}, got {}",
-                    entry.name, entry.sha256, sha256
-                )));
-            }
-            if blake3 != entry.blake3 {
-                return Err(CoreError::Artifact(format!(
-                    "BLAKE3 mismatch for `{}`: expected {}, got {}",
-                    entry.name, entry.blake3, blake3
-                )));
-            }
+        let rel = validate_artifact_rel_path(&entry.name)?;
+        let art_path = dir.join(rel);
+        if !art_path.is_file() {
+            return Err(CoreError::Artifact(format!(
+                "manifest artifact `{}` is missing or not a file",
+                entry.name
+            )));
+        }
+        let (sha256, blake3) = hash_file(&art_path)?;
+        if sha256 != entry.sha256 {
+            return Err(CoreError::Artifact(format!(
+                "SHA-256 mismatch for `{}`: expected {}, got {}",
+                entry.name, entry.sha256, sha256
+            )));
+        }
+        if blake3 != entry.blake3 {
+            return Err(CoreError::Artifact(format!(
+                "BLAKE3 mismatch for `{}`: expected {}, got {}",
+                entry.name, entry.blake3, blake3
+            )));
         }
     }
 
@@ -346,4 +367,42 @@ pub fn verify_manifest_bundle(
     }
 
     Ok(manifest)
+}
+
+fn validate_artifact_rel_path(name: &str) -> Result<&Path> {
+    if name.is_empty() {
+        return Err(CoreError::Artifact(
+            "manifest artifact entry has empty name".to_owned(),
+        ));
+    }
+    if name.contains('\\') {
+        return Err(CoreError::Artifact(format!(
+            "invalid artifact path `{name}`: backslashes are not permitted"
+        )));
+    }
+    if name.as_bytes().get(1) == Some(&b':')
+        && name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+    {
+        return Err(CoreError::Artifact(format!(
+            "invalid artifact path `{name}`: drive prefixes are not permitted"
+        )));
+    }
+    let rel = Path::new(name);
+    let mut has_normal = false;
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(_) => has_normal = true,
+            _ => {
+                return Err(CoreError::Artifact(format!(
+                    "invalid artifact path `{name}`: path traversal or non-relative component"
+                )));
+            }
+        }
+    }
+    if !has_normal {
+        return Err(CoreError::Artifact(format!(
+            "invalid artifact path `{name}`: missing file name"
+        )));
+    }
+    Ok(rel)
 }

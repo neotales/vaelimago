@@ -349,7 +349,9 @@ TrustedUserCAKeys C:/ProgramData/ssh/vimg_user_ca.pub
 HostKey C:/ProgramData/ssh/vimg_host_ed25519_key
 HostCertificate C:/ProgramData/ssh/vimg_host_ed25519_key-cert.pub
 "@
-Add-Content -Path $sshdCfg -Value $extraCfg
+$existingCfg = if (Test-Path $sshdCfg) {{ Get-Content -Path $sshdCfg -Raw }} else {{ '' }}
+$combinedCfg = if ($existingCfg) {{ $extraCfg + "`n" + $existingCfg }} else {{ $extraCfg + "`n" }}
+Set-Content -Path $sshdCfg -Value $combinedCfg -Encoding Ascii -NoNewline
 
 New-Item -Path 'HKLM:\SOFTWARE\OpenSSH' -Force | Out-Null
 New-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -Value '{default_shell_exe}' -PropertyType String -Force | Out-Null

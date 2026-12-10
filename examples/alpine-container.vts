@@ -29,7 +29,8 @@ export default defineImage({
   ],
   seal: sealConfig({
     enabled: true,
-    clearShellHistory: true,
-    cleanPackageCaches: true,
+    purgeEphemeralSsh: true,
+    removeSshHostKeys: true,
+    trimDisk: true,
   }),
 });
