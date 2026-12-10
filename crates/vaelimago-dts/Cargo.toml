@@ -1,0 +1,19 @@
+[package]
+name = "vaelimago-dts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Zero-engine TypeScript declarations (.d.ts) and export contracts for Vaelimago (vimg)"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true
+vaeljs-dts.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

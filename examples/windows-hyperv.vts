@@ -1,0 +1,82 @@
+import {
+  defineImage,
+  guestRuntime,
+  rebootStep,
+  sealConfig,
+  shellStep,
+  sshConfig,
+  vaelhearthStep,
+  vjsStep,
+} from "vael:imago";
+import { hypervIso } from "vael:imago/hyperv";
+import { windowsAutounattend } from "vael:imago/windows";
+
+export default defineImage({
+  name: "winserver-2025-gen2",
+  version: "2025.01",
+  description: "Windows Server 2025 Gen 2 VHDX with Autounattend, offline OpenSSH MSI, and zero WinRM",
+  os: "windows",
+  arch: "x86_64",
+  builder: hypervIso({
+    iso: "C:/ISO/Windows_Server_2025.iso",
+    generation: 2,
+    diskSizeGb: 64,
+    memoryMb: 4096,
+    cpus: 4,
+    switchName: "Default Switch",
+    secureBoot: true,
+    enableTpm: true,
+  }),
+  ssh: sshConfig({
+    username: "vimg",
+    authMode: "ephemeral-cert",
+    certTtlSecs: 10800,
+    hostCertVerification: true,
+    connectTimeoutSecs: 1800,
+  }),
+  seed: windowsAutounattend({
+    editionIndex: 2,
+    computerName: "VIMG-WIN2025",
+    timezone: "UTC",
+    diskLayout: "uefi-gpt",
+    opensshMode: "offline-msi-fallback",
+    opensshMsiPath: "C:/ProgramData/vimg/OpenSSH-Win64.msi",
+    defaultShell: "powershell",
+    disableUac: true,
+    disableHibernation: true,
+    firstLogonCommands: [
+      "powershell -NoProfile -Command \"Set-TimeZone -Id 'UTC'\"",
+    ],
+  }),
+  guestRuntimes: [
+    guestRuntime({
+      tool: "vjs-lite",
+      keep: false,
+    }),
+    guestRuntime({
+      tool: "vaelhearth",
+      keep: false,
+    }),
+  ],
+  steps: [
+    shellStep("verify-sshd", "Get-Service sshd | Select-Object Status, StartType"),
+    vjsStep("windows-baseline", [
+      {
+        source: "inline",
+        filename: "baseline.ts",
+        code: 'console.log("configuring Windows Server 2025 baseline via vjs-lite over SSH");',
+      },
+    ]),
+    vaelhearthStep("vh-win-tools", [
+      { action: "run", target: "gh:neotales/windows/golden-image-prep.ts" },
+    ]),
+    rebootStep("reboot-after-baseline", { timeoutSecs: 300 }),
+  ],
+  seal: sealConfig({
+    enabled: true,
+    runWindowsSysprep: true,
+    removeTemporaryAdmin: true,
+    clearEventLogs: true,
+    removeSshHostKeys: true,
+  }),
+});

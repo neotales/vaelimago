@@ -1,0 +1,54 @@
+import {
+  defineImage,
+  execStep,
+  guestRuntime,
+  sealConfig,
+  sshConfig,
+  vaelhearthStep,
+} from "vael:imago";
+import { virtualboxIso } from "vael:imago/virtualbox";
+import { cloudInit } from "vael:imago/linux";
+
+export default defineImage({
+  name: "debian-12-vbox",
+  version: "12.9.0",
+  description: "Debian 12 Bookworm headless VirtualBox appliance exported as OVA",
+  os: "linux",
+  arch: "x86_64",
+  builder: virtualboxIso({
+    iso: "/var/lib/vimg/iso/debian-12.9.0-amd64-netinst.iso",
+    guestOsType: "Debian_64",
+    diskSizeGb: 20,
+    memoryMb: 2048,
+    cpus: 2,
+    firmware: "uefi",
+    exportFormat: "ova",
+    headless: true,
+  }),
+  ssh: sshConfig({
+    username: "vimg",
+    authMode: "ephemeral-cert",
+    certTtlSecs: 7200,
+  }),
+  seed: cloudInit({
+    hostname: "debian-vbox",
+    packages: ["sudo", "curl", "openssh-server"],
+  }),
+  guestRuntimes: [
+    guestRuntime({
+      tool: "vaelhearth",
+      keep: false,
+    }),
+  ],
+  steps: [
+    execStep("verify-debian", ["cat", "/etc/debian_version"]),
+    vaelhearthStep("debian-prep", [
+      { action: "run", target: "gh:neotales/hardening/debian-clean.ts" },
+    ]),
+  ],
+  seal: sealConfig({
+    enabled: true,
+    truncateMachineId: true,
+    removeSshHostKeys: true,
+  }),
+});

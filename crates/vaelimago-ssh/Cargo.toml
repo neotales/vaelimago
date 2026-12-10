@@ -1,0 +1,31 @@
+[package]
+name = "vaelimago-ssh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Ephemeral per-build Ed25519 SSH CA, OpenSSH v01 certificates, unified SSH/SFTP communicator, and sealing for Vaelimago"
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+neotales-retry.workspace = true
+neotales-ssh.workspace = true
+neotales-x509.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+vaelimago-core.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

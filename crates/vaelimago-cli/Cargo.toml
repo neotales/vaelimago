@@ -1,0 +1,36 @@
+[package]
+name = "vaelimago"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Vaelimago (vimg): Rust & VaelJS golden VM, OS disk, and container image builder"
+readme = "../../README.md"
+
+[[bin]]
+name = "vimg"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+vaelimago-container.workspace = true
+vaelimago-core.workspace = true
+vaelimago-dts.workspace = true
+vaelimago-hyperv.workspace = true
+vaelimago-iso.workspace = true
+vaelimago-js.workspace = true
+vaelimago-kvm.workspace = true
+vaelimago-proxmox.workspace = true
+vaelimago-ssh.workspace = true
+vaelimago-virtualbox.workspace = true

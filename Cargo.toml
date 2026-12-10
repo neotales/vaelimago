@@ -1,0 +1,103 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/vaelimago-core",
+    "crates/vaelimago-dts",
+    "crates/vaelimago-iso",
+    "crates/vaelimago-ssh",
+    "crates/vaelimago-js",
+    "crates/vaelimago-kvm",
+    "crates/vaelimago-container",
+    "crates/vaelimago-proxmox",
+    "crates/vaelimago-hyperv",
+    "crates/vaelimago-virtualbox",
+    "crates/vaelimago-cli",
+]
+
+[workspace.package]
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+authors = ["NeoTales", "x0craft"]
+repository = "https://github.com/neotales/vaelimago"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+too_many_lines = "allow"
+struct_excessive_bools = "allow"
+
+[workspace.dependencies]
+# Internal workspace crates
+vaelimago-core = { path = "crates/vaelimago-core", version = "0.1.0-alpha.1" }
+vaelimago-dts = { path = "crates/vaelimago-dts", version = "0.1.0-alpha.1" }
+vaelimago-iso = { path = "crates/vaelimago-iso", version = "0.1.0-alpha.1" }
+vaelimago-ssh = { path = "crates/vaelimago-ssh", version = "0.1.0-alpha.1" }
+vaelimago-js = { path = "crates/vaelimago-js", version = "0.1.0-alpha.1" }
+vaelimago-kvm = { path = "crates/vaelimago-kvm", version = "0.1.0-alpha.1" }
+vaelimago-container = { path = "crates/vaelimago-container", version = "0.1.0-alpha.1" }
+vaelimago-proxmox = { path = "crates/vaelimago-proxmox", version = "0.1.0-alpha.1" }
+vaelimago-hyperv = { path = "crates/vaelimago-hyperv", version = "0.1.0-alpha.1" }
+vaelimago-virtualbox = { path = "crates/vaelimago-virtualbox", version = "0.1.0-alpha.1" }
+
+# Neotales & VaelJS crate spine
+vaeljs-lite-core = { version = "0.0.0-alpha.12", features = ["typescript", "manifest", "remote", "npm", "tokio-reactor", "vael-env", "vael-fs", "vael-crypto", "vael-path", "vael-template", "vael-fetch", "vael-dotenv", "vael-os", "vael-error", "vael-console", "vael-fmt", "vael-exec", "vael-uuid", "vael-strings", "vael-assert"] }
+vaeljs-module-policy = { version = "0.0.0-alpha.12", features = ["typescript"] }
+vaeljs-manifest = "0.0.0-alpha.12"
+vaeljs-dts = "0.0.0-alpha.12"
+
+neotales-ssh = "0.0.0-alpha.5"
+neotales-x509 = "0.0.0-alpha.6"
+neotales-vaults = { version = "0.0.0-alpha.3", features = ["local-json", "age-json", "crypto"] }
+neotales-exec = "0.0.0-alpha.6"
+neotales-docker = "0.0.0-alpha.3"
+neotales-oci-distribution = "0.0.0-alpha.3"
+neotales-age = "0.0.0-alpha.6"
+neotales-retry = "0.0.0-alpha.2"
+
+# Pure-Rust ISO and disk tooling (MIT / Apache-2.0)
+hadris-iso = "3.0.0-rc.4"
+hadris-fs = { version = "3.0.0-rc.4", default-features = false, features = ["std", "sync"] }
+hadris-storage = { version = "3.0.0-rc.4", default-features = false, features = ["std", "sync"] }
+imago = "0.2.6"
+gptman = { version = "3.1.1", default-features = false }
+fatfs = "0.3.6"
+vhdx = "0.1.0"
+
+# Serialization & schema
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde-saphyr = "3.0.0"
+toml = "0.9"
+schemars = "1.2"
+
+# Crypto, hashing, zeroization
+ed25519-dalek = "3.0.0"
+getrandom = "0.4"
+zeroize = { version = "1.9.2", features = ["derive"] }
+blake3 = "1.8"
+sha2 = "0.11"
+base64 = "0.23"
+hex = "0.4"
+
+# Runtime, HTTP, CLI, utilities
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "process", "signal", "sync", "fs"] }
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "multipart", "rustls"] }
+async-trait = "0.1"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4.5", features = ["derive"] }
+tempfile = "3.27"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+uuid = { version = "1", features = ["v4"] }
+tar = "0.4"
+flate2 = "1.1"

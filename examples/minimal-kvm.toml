@@ -1,0 +1,34 @@
+schemaVersion = "v1"
+name = "minimal-ubuntu-toml"
+version = "1.0.0"
+description = "Pure TOML declarative ImageConfig"
+os = "linux"
+arch = "x86_64"
+
+[builder]
+type = "kvm"
+cloudImage = "/var/lib/vimg/base/noble-server-cloudimg-amd64.img"
+diskSizeGb = 16
+diskFormat = "qcow2"
+memoryMb = 2048
+cpus = 2
+firmware = "uefi"
+accel = "auto"
+
+[ssh]
+username = "vimg"
+authMode = "ephemeral-cert"
+certTtlSecs = 7200
+hostCertVerification = true
+
+[seed]
+enabled = true
+
+[seed.linux]
+hostname = "minimal-ubuntu"
+packageUpdate = true
+
+[[steps]]
+id = "check-kernel"
+kind = "exec"
+argv = ["uname", "-r"]

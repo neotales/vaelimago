@@ -1,0 +1,35 @@
+import {
+  defineImage,
+  execStep,
+  sealConfig,
+  vaelhearthStep,
+} from "vael:imago";
+import { rootfsToVm } from "vael:imago/container";
+
+// Supports `ociImage(...)`, `rootfsToVm(...)`, and `kvmInContainer(...)`
+// so Linux hosts can mount `/dev/kvm` inside a clean builder container.
+export default defineImage({
+  name: "alpine-321-microvm",
+  version: "3.21.2",
+  description: "Container-built Alpine Linux rootfs converted into a compact QCOW2 VM disk",
+  os: "linux",
+  arch: "x86_64",
+  builder: rootfsToVm({
+    runtime: "auto",
+    baseImage: "alpine:3.21",
+    outputFormat: "qcow2",
+    diskSizeGb: 4,
+    mountKvm: true,
+  }),
+  steps: [
+    execStep("install-packages", ["apk", "add", "--no-cache", "ca-certificates", "openssh"]),
+    vaelhearthStep("alpine-prep", [
+      { action: "args", argv: ["fs", "clean-caches"] },
+    ]),
+  ],
+  seal: sealConfig({
+    enabled: true,
+    clearShellHistory: true,
+    cleanPackageCaches: true,
+  }),
+});

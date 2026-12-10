@@ -1,0 +1,65 @@
+import {
+  defineImage,
+  execStep,
+  guestRuntime,
+  sealConfig,
+  sshConfig,
+  vaelhearthStep,
+} from "vael:imago";
+import { proxmoxCloudImage } from "vael:imago/proxmox";
+import { cloudInit } from "vael:imago/linux";
+import { secretRef } from "vael:imago/secrets";
+
+export default defineImage({
+  name: "ubuntu-2404-pve-template",
+  version: "24.04.1",
+  description: "Proxmox VE golden template provisioned over QGA-discovered SSH",
+  os: "linux",
+  arch: "x86_64",
+  builder: proxmoxCloudImage({
+    endpoint: "https://pve.homelab.internal:8006",
+    node: "pve-01",
+    storage: "local-lvm",
+    isoStorage: "local",
+    tokenId: secretRef("nv://homelab/secrets/proxmox-token-id"),
+    tokenSecret: secretRef("nv://homelab/secrets/proxmox-token-secret"),
+    cloudImage: "/var/lib/vimg/base/noble-server-cloudimg-amd64.img",
+    memoryMb: 4096,
+    cores: 2,
+    sockets: 1,
+    diskSizeGb: 32,
+    efiDisk: true,
+    tpm: true,
+    bridge: "vmbr0",
+    templateName: "ubuntu-2404-golden",
+    templateTags: ["ubuntu", "golden", "vaelimago"],
+  }),
+  ssh: sshConfig({
+    username: "vimg",
+    authMode: "ephemeral-cert",
+    certTtlSecs: 7200,
+    hostCertVerification: true,
+  }),
+  seed: cloudInit({
+    hostname: "pve-template",
+    enableQemuGuestAgent: true,
+    packages: ["qemu-guest-agent", "curl"],
+  }),
+  guestRuntimes: [
+    guestRuntime({
+      tool: "vaelhearth",
+      keep: false,
+    }),
+  ],
+  steps: [
+    execStep("check-cloud-init", ["cloud-init", "status", "--wait"]),
+    vaelhearthStep("pve-hardening", [
+      { action: "run", target: "gh:neotales/hardening/proxmox-guest.ts" },
+    ]),
+  ],
+  seal: sealConfig({
+    enabled: true,
+    truncateMachineId: true,
+    removeSshHostKeys: true,
+  }),
+});

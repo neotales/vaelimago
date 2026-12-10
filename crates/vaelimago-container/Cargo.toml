@@ -1,0 +1,32 @@
+[package]
+name = "vaelimago-container"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Container-based KVM runner, rootfs-to-VM disk builder, and OCI image builder for Vaelimago"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+flate2.workspace = true
+neotales-docker.workspace = true
+neotales-exec.workspace = true
+neotales-oci-distribution.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+vaelimago-core.workspace = true
+vaelimago-ssh.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

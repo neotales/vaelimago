@@ -1,0 +1,106 @@
+import {
+  defineImage,
+  execStep,
+  guestRuntime,
+  rebootStep,
+  sealConfig,
+  sshConfig,
+  vaelhearthStep,
+  vjsStep,
+} from "vael:imago";
+import { kvmCloudImage } from "vael:imago/kvm";
+import { cloudInit, cloudInitFile, cloudInitUser } from "vael:imago/linux";
+import { secretRef } from "vael:imago/secrets";
+
+export default (ctx) => {
+  const version = ctx.vars.VERSION ?? "24.04.1";
+
+  return defineImage({
+    name: "ubuntu-2404-golden",
+    version,
+    description: "Ubuntu 24.04 LTS golden KVM/QCOW2 image provisioned over ephemeral SSH certs",
+    os: "linux",
+    arch: "x86_64",
+    labels: {
+      distro: "ubuntu",
+      release: "24.04",
+      hardening: "cis-level1",
+    },
+    builder: kvmCloudImage({
+      cloudImage: "/var/lib/vimg/base/noble-server-cloudimg-amd64.img",
+      diskSizeGb: 20,
+      diskFormat: "qcow2",
+      outputFormats: ["qcow2", "raw"],
+      memoryMb: 2048,
+      cpus: 2,
+      firmware: "uefi",
+      accel: "auto",
+    }),
+    ssh: sshConfig({
+      username: "vimg",
+      authMode: "ephemeral-cert",
+      certTtlSecs: 7200,
+      hostCertVerification: true,
+    }),
+    seed: cloudInit({
+      hostname: "ubuntu-golden",
+      timezone: "UTC",
+      packageUpdate: true,
+      enableQemuGuestAgent: true,
+      growpart: true,
+      users: [
+        cloudInitUser({
+          name: "vimg",
+          groups: ["sudo"],
+          sudo: "ALL=(ALL) NOPASSWD:ALL",
+          lockPasswd: true,
+        }),
+      ],
+      packages: ["ca-certificates", "curl", "qemu-guest-agent"],
+      writeFiles: [
+        cloudInitFile({
+          path: "/etc/sysctl.d/99-vimg-hardening.conf",
+          content: "net.ipv4.conf.all.rp_filter = 1\nkernel.kptr_restrict = 2\n",
+          permissions: "0644",
+        }),
+      ],
+    }),
+    guestRuntimes: [
+      guestRuntime({
+        tool: "vjs-lite",
+        keep: false,
+      }),
+      guestRuntime({
+        tool: "vaelhearth",
+        keep: false,
+      }),
+    ],
+    steps: [
+      execStep("verify-boot", ["uname", "-a"]),
+      vjsStep("configure-mirror", [
+        {
+          source: "inline",
+          filename: "01-apt-check.ts",
+          code: 'console.log("mirror check:", process.env.VIMG_MIRROR_TOKEN ? "token-set" : "public");',
+        },
+      ], {
+        secretEnv: {
+          VIMG_MIRROR_TOKEN: secretRef("nv://infra/secrets/apt-mirror-token"),
+        },
+      }),
+      vaelhearthStep("system-baseline", [
+        { action: "args", argv: ["sys", "info"] },
+        { action: "run", target: "gh:neotales/hardening/linux-baseline.ts" },
+      ]),
+      rebootStep("apply-kernel-reboot", { timeoutSecs: 180 }),
+      execStep("post-reboot-verify", ["systemctl", "is-active", "qemu-guest-agent"]),
+    ],
+    seal: sealConfig({
+      enabled: true,
+      truncateMachineId: true,
+      removeSshHostKeys: true,
+      clearShellHistory: true,
+      cleanPackageCaches: true,
+    }),
+  });
+};

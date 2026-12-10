@@ -1,0 +1,27 @@
+[package]
+name = "vaelimago-js"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Embedded VaelJS Lite configuration generator for .vts/.ts/.js Vaelimago recipes"
+
+[lints]
+workspace = true
+
+[dependencies]
+neotales-vaults.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+vaelimago-core.workspace = true
+vaeljs-lite-core.workspace = true
+vaeljs-manifest.workspace = true
+vaeljs-module-policy.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+vaelimago-dts.workspace = true

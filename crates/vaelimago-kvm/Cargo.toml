@@ -1,0 +1,30 @@
+[package]
+name = "vaelimago-kvm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "KVM/QEMU image driver with rootless SLIRP SSH, QMP control, QCOW2 backing checkpoints, and container execution option"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+neotales-exec.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+vaelimago-container.workspace = true
+vaelimago-core.workspace = true
+vaelimago-iso.workspace = true
+vaelimago-ssh.workspace = true
+
+[dev-dependencies]
+imago.workspace = true
+tempfile.workspace = true
